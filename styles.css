@@ -155,7 +155,7 @@ html, body {
   display: none;
   position: fixed;
   inset: 0;
-  z-index: 99; /* below dropdown (101) but above canvas */
+  z-index: 19; /* must stay below #toolbar (20): the toolbar is its own stacking context, so the menu can never rise above it */
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -173,7 +173,7 @@ html, body {
   padding: 4px;
   flex-direction: column;
   gap: 4px;
-  z-index: 101; /* above overlay */
+  z-index: 1; /* only ranks within #toolbar */
   min-width: 80px;
   box-shadow: 0 4px 16px rgba(0,0,0,0.4);
 }
