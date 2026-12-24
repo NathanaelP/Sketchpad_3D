@@ -108,7 +108,6 @@ export function initDrawing(sceneRef, cameraRef, rendererRef, getActivePlane, sa
       cancelCurrentStroke();
       cancelFreehand();
     }
-    if ((e.ctrlKey || e.metaKey) && e.key === 'z') undoLast();
     if ((e.key === 'Delete' || e.key === 'Backspace') && (selectedStrokeIds.size > 0 || selectedSolidId)) {
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -244,39 +243,31 @@ function fillCoordPolar(worldPt, plane) {
   if (document.activeElement !== aEl) aEl.value = ang.toFixed(1);
 }
 
-// Show bar with only the Start row (STATE_IDLE)
-function showCoordBarForIdle() {
-  hideCoordBar();
-}
-
-// Show bar with End row only (STATE_AWAITING_SECOND) — Start row is for Select mode only
-function showCoordBarForSecond(_startWorldPt, _plane) {
-  const bar      = document.getElementById('coord-bar');
-  const startRow = document.getElementById('coord-row-start');
-  const endRow   = document.getElementById('coord-row-end');
-  const polarRow = document.getElementById('coord-row-polar');
-  const angleRow = document.getElementById('coord-row-angle');
-  const goBtn    = document.getElementById('coord-go');
-  if (!bar || !endRow) return;
-  if (startRow)  startRow.style.display  = 'none';
-  if (angleRow)  angleRow.style.display  = 'none';
-  if (goBtn)     goBtn.style.display     = '';
-  // Show and clear polar row
-  if (polarRow) {
-    polarRow.style.display = 'flex';
-    const lEl = document.getElementById('coord-length');
-    const aEl = document.getElementById('coord-polar-angle');
-    if (lEl) lEl.value = '';
-    if (aEl) aEl.value = '';
-  }
-  endRow.style.display = 'flex';
-  bar.style.display    = 'flex';
+// The bar is shared by the Line, Select, Dim, and Extrude modes. Always open it through
+// this function: it shows exactly the listed children and hides every other mode's.
+function openCoordBar(visibleIds) {
+  const bar = document.getElementById('coord-bar');
+  if (!bar) return;
+  [...bar.children].forEach(el => {
+    const shown = el.classList.contains('coord-row') ? 'flex' : 'block';
+    el.style.display = visibleIds.includes(el.id) ? shown : 'none';
+  });
+  bar.style.display = 'flex';
 }
 
 function hideCoordBar() {
-  if (extrudeSourceStroke) return; // extrude panel owns the bar
+  extrudeSourceStroke = null; // closing the bar cancels a pending extrude
   const bar = document.getElementById('coord-bar');
   if (bar) bar.style.display = 'none';
+}
+
+// End + polar rows while awaiting the second point — Start row is for Select mode only
+function showCoordBarForSecond(_startWorldPt, _plane) {
+  const lEl = document.getElementById('coord-length');
+  const aEl = document.getElementById('coord-polar-angle');
+  if (lEl) lEl.value = '';
+  if (aEl) aEl.value = '';
+  openCoordBar(['coord-row-end', 'coord-row-polar', 'coord-go']);
 }
 
 // ── Select-mode coord bar helpers ──────────────────────────────────────────────
@@ -311,24 +302,15 @@ function applyAngleToStroke(newAngleDeg, stroke, plane) {
   stroke.points[1] = { x: wp1.x, y: wp1.y, z: wp1.z };
   stroke.handleGroupRef.children[1]?.position.set(wp1.x, wp1.y, wp1.z);
   regenerateStrokeGeometry(stroke);
+  pullLinkedStrokes([stroke.id]);
 }
 
 // Show coord bar populated from an already-selected 2-point line stroke
 function showCoordBarForSelect(stroke, plane) {
-  const bar      = document.getElementById('coord-bar');
-  const endRow   = document.getElementById('coord-row-end');
-  const polarRow = document.getElementById('coord-row-polar');
-  const angleRow = document.getElementById('coord-row-angle');
-  const goBtn    = document.getElementById('coord-go');
-  if (!bar || !endRow || !angleRow) return;
   fillCoordStart(stroke.points[0], plane);
   fillCoordEnd(stroke.points[1], plane);
   fillCoordAngle(stroke, plane);
-  endRow.style.display   = 'flex';
-  angleRow.style.display = 'flex';
-  if (polarRow) polarRow.style.display = 'none';
-  if (goBtn) goBtn.style.display = 'none';
-  bar.style.display = 'flex';
+  openCoordBar(['coord-row-start', 'coord-row-end', 'coord-row-angle']);
   selectEditOldPoints = null;
 }
 
@@ -417,6 +399,7 @@ function initCoordBar() {
       selectedStroke.handleGroupRef.children[1]?.position.set(ep.x, ep.y, ep.z);
     }
     regenerateStrokeGeometry(selectedStroke);
+    pullLinkedStrokes([selectedStroke.id]);
     fillCoordAngle(selectedStroke, plane);
   }
 
@@ -592,15 +575,15 @@ function initCoordBar() {
   document.getElementById('extrude-commit-btn')?.addEventListener('click', () => commitExtrude());
   document.getElementById('extrude-depth-input')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter')  { e.preventDefault(); commitExtrude(); }
-    if (e.key === 'Escape') { e.preventDefault(); hideExtrudePanel(); }
+    if (e.key === 'Escape') { e.preventDefault(); hideCoordBar(); }
   });
   document.getElementById('extrude-bevel-size')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter')  { e.preventDefault(); commitExtrude(); }
-    if (e.key === 'Escape') { e.preventDefault(); hideExtrudePanel(); }
+    if (e.key === 'Escape') { e.preventDefault(); hideCoordBar(); }
   });
   document.getElementById('extrude-bevel-segs')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter')  { e.preventDefault(); commitExtrude(); }
-    if (e.key === 'Escape') { e.preventDefault(); hideExtrudePanel(); }
+    if (e.key === 'Escape') { e.preventDefault(); hideCoordBar(); }
   });
 }
 
@@ -665,10 +648,7 @@ function deleteSelectedStrokes() {
     stroke.lineRef.geometry.dispose();
     stroke.lineRef.material.dispose();
     stroke.handleGroupRef.children.forEach(m => { m.geometry.dispose(); m.material.dispose(); });
-    stroke.snapConnections.forEach(otherId => {
-      const other = strokes.find(s => s.id === otherId && !idSet.has(s.id));
-      if (other) other.snapConnections = other.snapConnections.filter(i => !idSet.has(i));
-    });
+    removeLinksTo(stroke);
   });
   strokes.splice(0, strokes.length, ...strokes.filter(s => !idSet.has(s.id)));
   history.splice(0, history.length, ...history.filter(e => !idSet.has(e.strokeId)));
@@ -718,13 +698,7 @@ function handleGroupDrag(e) {
     regenerateStrokeGeometry(s);
   });
 
-  // Propagate endpoint links to strokes outside the selection
-  const groupIds = new Set(selectedStrokeIds);
-  selectedStrokeIds.forEach(id => {
-    const s = strokes.find(st => st.id === id);
-    if (!s) return;
-    s.points.forEach((pt, i) => propagateEndpointLinks(s, i, pt, new Set(groupIds)));
-  });
+  pullLinkedStrokes([...selectedStrokeIds]);
 }
 
 // ─── Dim tool helpers ─────────────────────────────────────────────────────────
@@ -750,6 +724,7 @@ function applyLengthToStroke(newLength, stroke, plane) {
   stroke.handleGroupRef?.children[0]?.position.set(np0.x, np0.y, np0.z);
   stroke.handleGroupRef?.children[1]?.position.set(np1.x, np1.y, np1.z);
   regenerateStrokeGeometry(stroke);
+  pullLinkedStrokes([stroke.id]);
 }
 
 function getCircleDiameter(stroke, plane) {
@@ -770,6 +745,7 @@ function applyDiameterToStroke(newDiameter, stroke, plane) {
   stroke.points[1] = { x: wp.x, y: wp.y, z: wp.z };
   stroke.handleGroupRef?.children[1]?.position.set(wp.x, wp.y, wp.z);
   regenerateStrokeGeometry(stroke);
+  pullLinkedStrokes([stroke.id]);
 }
 
 function getRectDimensions(stroke, plane) {
@@ -796,56 +772,28 @@ function applyRectDimensions(newW, newH, stroke, plane) {
     stroke.handleGroupRef?.children[i]?.position.set(wp.x, wp.y, wp.z);
   });
   regenerateStrokeGeometry(stroke);
+  pullLinkedStrokes([stroke.id]);
 }
 
 function showDimBar(stroke, plane) {
-  const bar = document.getElementById('coord-bar');
-  if (!bar) return;
-  ['coord-row-start', 'coord-row-end', 'coord-row-polar', 'coord-row-angle'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.style.display = 'none';
-  });
-  const goBtn = document.getElementById('coord-go');
-  if (goBtn) goBtn.style.display = 'none';
-
-  const dimRow     = document.getElementById('coord-row-dim');
-  const dimRectRow = document.getElementById('coord-row-dim-rect');
-
+  let input;
   if (stroke.type === 'rect') {
-    if (dimRow)     dimRow.style.display     = 'none';
-    if (dimRectRow) {
-      const { w, h } = getRectDimensions(stroke, plane);
-      const wInp = document.getElementById('dim-width-input');
-      const hInp = document.getElementById('dim-height-input');
-      if (wInp) { wInp.value = w.toFixed(2); }
-      if (hInp) { hInp.value = h.toFixed(2); }
-      dimRectRow.style.display = 'flex';
-      wInp?.focus(); wInp?.select();
-    }
+    const { w, h } = getRectDimensions(stroke, plane);
+    const hInp = document.getElementById('dim-height-input');
+    input = document.getElementById('dim-width-input');
+    if (input) input.value = w.toFixed(2);
+    if (hInp)  hInp.value  = h.toFixed(2);
+    openCoordBar(['coord-row-dim-rect']);
   } else {
-    if (dimRectRow) dimRectRow.style.display = 'none';
-    if (dimRow) {
-      const label = dimRow.querySelector('.coord-row-label');
-      if (label) label.textContent = stroke.type === 'circle' ? 'Diameter' : 'Length';
-      const inp = document.getElementById('dim-length-input');
-      if (inp) {
-        inp.value = stroke.type === 'circle'
-          ? getCircleDiameter(stroke, plane).toFixed(2)
-          : getStrokeLength(stroke, plane).toFixed(2);
-      }
-      dimRow.style.display = 'flex';
-      inp?.focus(); inp?.select();
-    }
+    const isCircle = stroke.type === 'circle';
+    const label    = document.querySelector('#coord-row-dim .coord-row-label');
+    if (label) label.textContent = isCircle ? 'Diameter' : 'Length';
+    input = document.getElementById('dim-length-input');
+    if (input) input.value = (isCircle ? getCircleDiameter(stroke, plane) : getStrokeLength(stroke, plane)).toFixed(2);
+    openCoordBar(['coord-row-dim']);
   }
-  bar.style.display = 'flex';
-}
-
-function hideDimBar() {
-  const bar = document.getElementById('coord-bar');
-  if (bar) bar.style.display = 'none';
-  // Reset label for next use
-  const label = document.getElementById('coord-row-dim')?.querySelector('.coord-row-label');
-  if (label) label.textContent = 'Length';
+  input?.focus();
+  input?.select();
 }
 
 function commitDimEdit() {
@@ -867,7 +815,7 @@ function clearDimSelection() {
     dimSelectedStroke.handleGroupRef.visible = false;
     dimSelectedStroke = null;
   }
-  hideDimBar();
+  hideCoordBar();
 }
 
 function handleAnnotatePointerUp(e) {
@@ -1079,11 +1027,9 @@ function onPointerUp(e) {
     pointerDownPos = null;
     if (Math.hypot(dx, dy) >= TAP_MOVE_THRESHOLD) return; // orbit gesture, not tap
     setNDC(e);
-    const hits = intersectStrokes(e);
-    if (hits.length > 0) {
-      const stroke = strokes.find(s => s.lineRef === hits[0].object);
-      if (stroke) deleteStroke(stroke.id);
-    }
+    const { stroke, solid } = pickFrontmost(e);
+    if (solid)       deleteSolid(solid.id);
+    else if (stroke) deleteStroke(stroke.id);
 
   } else if (activeTool === 'rect' || activeTool === 'circle') {
     if (!pointerDownPos) return;
@@ -1400,12 +1346,7 @@ function deleteStroke(strokeId) {
   stroke.lineRef.material.dispose();
   stroke.handleGroupRef.children.forEach(m => { m.geometry.dispose(); m.material.dispose(); });
 
-  stroke.snapConnections.forEach(otherId => {
-    const other = strokes.find(s => s.id === otherId);
-    if (!other) return;
-    other.snapConnections = other.snapConnections.filter(id => id !== stroke.id);
-    other.endpointLinks   = (other.endpointLinks || []).filter(l => l.targetId !== stroke.id);
-  });
+  removeLinksTo(stroke);
 
   strokes.splice(idx, 1);
   // Remove this stroke's history entries (erase is not undoable)
@@ -1440,11 +1381,21 @@ function _applySnapConnections(newStroke, startSnap, endSnap) {
   }
 }
 
+// Make every connected stroke forget this one (call when deleting it)
+function removeLinksTo(stroke) {
+  stroke.snapConnections.forEach(otherId => {
+    const other = strokes.find(s => s.id === otherId);
+    if (!other) return;
+    other.snapConnections = other.snapConnections.filter(id => id !== stroke.id);
+    other.endpointLinks   = other.endpointLinks.filter(l => l.targetId !== stroke.id);
+  });
+}
+
 function propagateEndpointLinks(stroke, movedIndex, newPos, visited = new Set()) {
   if (visited.has(stroke.id)) return;
   visited.add(stroke.id);
 
-  for (const link of (stroke.endpointLinks || [])) {
+  for (const link of stroke.endpointLinks) {
     if (link.myIndex !== movedIndex) continue;
     const target = strokes.find(s => s.id === link.targetId);
     if (!target) continue;
@@ -1455,6 +1406,17 @@ function propagateEndpointLinks(stroke, movedIndex, newPos, visited = new Set())
     regenerateStrokeGeometry(target);
     propagateEndpointLinks(target, link.theirIndex, newPos, visited);
   }
+}
+
+// After a set of strokes has moved together, pull along any strokes linked from outside it.
+// The rest of the set counts as visited because those strokes are already in place.
+function pullLinkedStrokes(movedIds) {
+  movedIds.forEach(id => {
+    const stroke = strokes.find(s => s.id === id);
+    if (!stroke) return;
+    const alreadyMoved = movedIds.filter(other => other !== id);
+    stroke.points.forEach((pt, i) => propagateEndpointLinks(stroke, i, pt, new Set(alreadyMoved)));
+  });
 }
 
 // ─── Snap indicator ───────────────────────────────────────────────────────────
@@ -1539,17 +1501,7 @@ function handleGizmoDrag(e) {
   if (ppy && document.activeElement !== ppy) ppy.value = newPos.y.toFixed(2);
   if (ppz && document.activeElement !== ppz) ppz.value = newPos.z.toFixed(2);
 
-  // Translate all strokes on this plane so they co-move
-  const planeStrokeIds = new Set(strokes.filter(s => s.planeId === plane.id).map(s => s.id));
-  strokes.filter(s => s.planeId === plane.id).forEach(stroke => {
-    stroke.points.forEach(pt => { pt.x += dp.x; pt.y += dp.y; pt.z += dp.z; });
-    stroke.handleGroupRef?.children.forEach(h => {
-      h.position.x += dp.x; h.position.y += dp.y; h.position.z += dp.z;
-    });
-    regenerateStrokeGeometry(stroke);
-    stroke.points.forEach((pt, i) => propagateEndpointLinks(stroke, i, pt, new Set(planeStrokeIds)));
-  });
-
+  movePlaneContents(plane.id, dp.x, dp.y, dp.z);
 }
 
 // ─── Select tool ──────────────────────────────────────────────────────────────
@@ -1846,9 +1798,14 @@ function makeSolidMesh(shape, depth, bevelEnabled, bevelSize, bevelSegments, col
     side:      THREE.DoubleSide,
   });
   const mesh = new THREE.Mesh(geo, mat);
+  alignSolidToPlane(mesh, plane);
+  return mesh;
+}
+
+// Solid geometry is plane-local, so matching the plane's transform puts it in place
+function alignSolidToPlane(mesh, plane) {
   plane.threeObject.getWorldPosition(mesh.position);
   plane.threeObject.getWorldQuaternion(mesh.quaternion);
-  return mesh;
 }
 
 function selectSolid(solid) {
@@ -1867,19 +1824,8 @@ function deselectSolid() {
 
 function showExtrudePanel(stroke) {
   extrudeSourceStroke = stroke;
-  const bar = document.getElementById('coord-bar');
-  if (bar) bar.style.display = 'flex';
-  const ids = ['coord-row-extrude', 'coord-row-extrude-bevel', 'extrude-commit-btn'];
-  ids.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'flex'; });
+  openCoordBar(['coord-row-extrude', 'coord-row-extrude-bevel', 'extrude-commit-btn']);
   document.getElementById('extrude-depth-input')?.focus();
-}
-
-function hideExtrudePanel() {
-  extrudeSourceStroke = null;
-  const ids = ['coord-row-extrude', 'coord-row-extrude-bevel', 'extrude-commit-btn'];
-  ids.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
-  const bar = document.getElementById('coord-bar');
-  if (bar) bar.style.display = 'none';
 }
 
 function commitExtrude() {
@@ -1909,22 +1855,27 @@ function commitExtrude() {
   };
   solids.push(solid);
   pushHistory({ action: 'add_solid', solidId: solid.id });
-  hideExtrudePanel();
+  hideCoordBar();
   saveCb?.();
 }
 
-function deleteSolid(solidId) {
-  const idx = solids.findIndex(s => s.id === solidId);
-  if (idx === -1) return;
-  const solid = solids[idx];
-  if (selectedSolidId === solidId) selectedSolidId = null;
+// Remove a solid from the scene, the list, and the undo stack. Does not save.
+function removeSolid(solid) {
+  if (selectedSolidId === solid.id) selectedSolidId = null;
   scene.remove(solid.meshRef);
   solid.meshRef.geometry.dispose();
   solid.meshRef.material.dispose();
-  solids.splice(idx, 1);
-  history.splice(0, history.length, ...history.filter(e => e.solidId !== solidId));
+  solids.splice(solids.indexOf(solid), 1);
+  history.splice(0, history.length, ...history.filter(e => e.solidId !== solid.id));
+}
+
+function deleteSolid(solidId) {
+  const solid = solids.find(s => s.id === solidId);
+  if (!solid) return;
+  removeSolid(solid);
   saveCb?.();
 }
+
 function computeCircleGeometry(centerPt, rimPt, plane) {
   const c      = worldToPlaneLocal(centerPt, plane);
   const r      = worldToPlaneLocal(rimPt, plane);
@@ -2044,7 +1995,8 @@ const HIT_BONUS = { touch: 20, pen: 14, mouse: 6 };
 
 function intersectStrokes(event) {
   const bonus   = HIT_BONUS[event?.pointerType] ?? HIT_BONUS.mouse;
-  const targets = strokes.map(s => s.lineRef).filter(Boolean);
+  // Raycaster ignores .visible, so leave out strokes on planes whose lines are hidden
+  const targets = strokes.filter(s => s.threeObject.visible).map(s => s.lineRef);
   targets.forEach(ref => {
     ref.material._savedLW  = ref.material.linewidth;
     ref.material.linewidth = ref.material._savedLW + bonus;
@@ -2057,20 +2009,41 @@ function intersectStrokes(event) {
   return hits;
 }
 
+// The stroke or solid nearest the camera under the pointer (call setNDC first).
+// Erase can't be undone, so it must never delete something hidden behind another object.
+function pickFrontmost(event) {
+  const strokeHit = intersectStrokes(event)[0];
+  const solidHit  = raycaster.intersectObjects(solids.map(s => s.meshRef), false)[0];
+  const stroke    = strokeHit && strokes.find(s => s.lineRef === strokeHit.object);
+  const solid     = solidHit  && solids.find(s => s.meshRef === solidHit.object);
+  if (!stroke || !solid) return { stroke, solid };
+
+  // Without a bevel, a solid's outline lies flush on its back face — treat that as the solid
+  const isOutline = solid.sourceStrokeId === stroke.id;
+  const tolerance = isOutline ? -0.05 : 0.05;
+  return strokeHit.distance <= solidHit.distance + tolerance ? { stroke } : { solid };
+}
+
 function pushHistory(entry) {
   history.push(entry);
   if (history.length > MAX_HISTORY) history.shift();
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
-export function moveStrokesToNewPlanePosition(planeId, dx, dy, dz) {
-  strokes.filter(s => s.planeId === planeId).forEach(stroke => {
+// Carry everything on a plane along with it. Call after the plane itself has moved.
+export function movePlaneContents(planeId, dx, dy, dz) {
+  const planeStrokes = strokes.filter(s => s.planeId === planeId);
+  planeStrokes.forEach(stroke => {
     stroke.points.forEach(pt => { pt.x += dx; pt.y += dy; pt.z += dz; });
     stroke.handleGroupRef?.children.forEach(h => {
       h.position.x += dx; h.position.y += dy; h.position.z += dz;
     });
     regenerateStrokeGeometry(stroke);
   });
+  pullLinkedStrokes(planeStrokes.map(s => s.id));
+
+  const plane = getPlaneById(planeId);
+  if (plane) solids.filter(s => s.planeId === planeId).forEach(s => alignSolidToPlane(s.meshRef, plane));
 }
 
 export function undoLast() {
@@ -2095,13 +2068,7 @@ export function undoLast() {
       mesh.material.dispose();
     });
 
-    // Remove this stroke from others' snapConnections / endpointLinks
-    stroke.snapConnections.forEach(otherId => {
-      const other = strokes.find(s => s.id === otherId);
-      if (!other) return;
-      other.snapConnections = other.snapConnections.filter(id => id !== stroke.id);
-      other.endpointLinks   = (other.endpointLinks || []).filter(l => l.targetId !== stroke.id);
-    });
+    removeLinksTo(stroke);
 
     strokes.splice(idx, 1);
     saveCb?.();
@@ -2129,6 +2096,7 @@ export function undoLast() {
       stroke.handleGroupRef.children[i]?.position.set(pt.x, pt.y, pt.z);
     });
     regenerateStrokeGeometry(stroke);
+    pullLinkedStrokes([stroke.id]);
     if (selectedStroke?.id === stroke.id) {
       const plane = getPlaneById(stroke.planeId) || getActivePlaneFn();
       if (plane) {
@@ -2148,7 +2116,6 @@ export function undoLast() {
     deleteSolid(entry.solidId);
 
   } else if (entry.action === 'move_group') {
-    const undoGroupIds = new Set(entry.entries.map(e => e.strokeId));
     entry.entries.forEach(({ strokeId, oldPoints }) => {
       const stroke = strokes.find(s => s.id === strokeId);
       if (!stroke) return;
@@ -2158,11 +2125,7 @@ export function undoLast() {
       });
       regenerateStrokeGeometry(stroke);
     });
-    entry.entries.forEach(({ strokeId, oldPoints }) => {
-      const stroke = strokes.find(s => s.id === strokeId);
-      if (!stroke) return;
-      oldPoints.forEach((pt, i) => propagateEndpointLinks(stroke, i, pt, new Set(undoGroupIds)));
-    });
+    pullLinkedStrokes(entry.entries.map(e => e.strokeId));
     saveCb?.();
   }
 }
@@ -2191,7 +2154,10 @@ export function getLineWidth() {
   return lineWidth;
 }
 
-export function deleteStrokesByPlane(planeId) {
+// Delete every stroke and solid on a plane. Does not save.
+export function deletePlaneContents(planeId) {
+  solids.filter(s => s.planeId === planeId).forEach(removeSolid);
+
   const toDelete = strokes.filter(s => s.planeId === planeId);
   toDelete.forEach(stroke => {
     if (stroke.selected) deselectAll();
@@ -2199,11 +2165,7 @@ export function deleteStrokesByPlane(planeId) {
     stroke.lineRef.geometry.dispose();
     stroke.lineRef.material.dispose();
     stroke.handleGroupRef.children.forEach(m => { m.geometry.dispose(); m.material.dispose(); });
-    // Remove from other strokes' snapConnections
-    stroke.snapConnections.forEach(otherId => {
-      const other = strokes.find(s => s.id === otherId);
-      if (other) other.snapConnections = other.snapConnections.filter(id => id !== stroke.id);
-    });
+    removeLinksTo(stroke);
   });
   // Remove from strokes array
   const deleteIds = new Set(toDelete.map(s => s.id));
@@ -2365,6 +2327,7 @@ export function pasteStroke() {
     selected:        false,
     points:          newPoints,
     snapConnections: [],
+    endpointLinks:   [],
   };
 
   const noSmoothPaste = stroke.type === 'rect' || stroke.type === 'circle';
@@ -2454,6 +2417,7 @@ export function mirrorSelectedStroke(axis) {
     selected:        false,
     points:          newPoints,
     snapConnections: [],
+    endpointLinks:   [],
   };
 
   const noSmoothMirror = stroke.type === 'rect' || stroke.type === 'circle';
