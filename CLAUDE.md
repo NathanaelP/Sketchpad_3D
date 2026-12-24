@@ -75,15 +75,24 @@ When modifying behavior, identify the correct file first before editing.
 - Active tool indicator — hidden on mobile to save space
 - Tool buttons: **Orbit**, **Select**, **Line ▾**, **Free**, **Erase**, **Dim**
 - **Line ▾** is a dropdown holding Line, Rect, and Circle; its label shows the last shape used
-- **Extrude** button — appears only while a closed shape is selected
 - Snap toggle button (🧲) — toggles snapping on/off, glows blue when active
 - **Dup** button — duplicates the selected stroke
 - Undo button (↩)
 - Menu/hamburger button to open side panel
 
 **Mobile responsive**: On screens ≤599px, non-essential elements are hidden and buttons
-are compacted so everything fits without horizontal overflow. Exception: when Extrude
-appears, Undo and Menu are currently pushed off-screen in portrait (see Phase 9).
+are compacted, and again at ≤405px, so everything fits down to 360px wide. There is **no
+spare width**: don't add toolbar buttons. Put actions that depend on a selection in a
+floating button over the canvas instead, like Extrude.
+
+### Floating Extrude Button
+`#extrude-btn` sits in the bottom-right corner and appears only while a closed shape is
+selected. It stays in the corner because bottom-center covers the drawing in landscape.
+
+### Coordinate Bar
+One bar under the toolbar is shared by Line, Select, Dim, and Extrude. Always open it with
+`openCoordBar([ids])`, which shows exactly those rows and hides every other mode's.
+`hideCoordBar()` closes it and cancels a pending extrude.
 
 **Dropdown stacking:** `#dropdown-overlay` catches taps outside the open menu. It must keep
 a z-index *below* `#toolbar` (20). The toolbar is its own stacking context, so nothing
@@ -168,8 +177,10 @@ normal derived via `getWorldQuaternion`. This ensures you can always draw on any
   Start point snaps at pointerdown (not pointerup) for mobile reliability.
 - **Free** (Freehand) — drag finger continuously, captures path as raw points.
   Freehand loop closure: if end point is within snap radius of start, snaps closed.
-- **Erase** — tap any stroke to delete it immediately. Not undoable. Drag to orbit
-  (drag is not treated as erase — only taps shorter than TAP_MOVE_THRESHOLD delete).
+- **Erase** — tap any stroke or solid to delete it immediately. Not undoable. Drags are
+  ignored (only taps shorter than TAP_MOVE_THRESHOLD delete). Because it can't be undone,
+  it takes whichever object is in front (`pickFrontmost()`) and ignores hidden strokes.
+  Erasing a solid keeps the sketch it came from.
 
 ### Line Rendering — Line2 / LineMaterial
 WebGL ignores `LineBasicMaterial.linewidth` on all platforms except macOS.
@@ -243,10 +254,16 @@ visually (blue glow = on, dimmed = off). Default: on.
 ### Linked Endpoints
 - Snapping an endpoint onto another stroke's endpoint links the two points in both
   directions via `endpointLinks`; moving either one moves the other
-- `propagateEndpointLinks()` carries the move through chains (A→B→C); a visited set
-  stops loops
+- This holds however the stroke moves: handle drag, group drag, typed coordinates, Dim
+  resize, plane move, and undo of any of these
+- `propagateEndpointLinks()` carries one moved point through chains (A→B→C); a visited set
+  stops loops. `pullLinkedStrokes(ids)` does it for whole strokes — call it after any new
+  code that moves strokes
+- Links may cross planes
 - Snapping to the *middle* of a line does not create a link
-- `endpointLinks` is not saved yet, so links are lost on reload (see Phase 9)
+- Links are saved in autosave and JSON export. Every stroke must have an `endpointLinks`
+  array, even an empty one, including copies
+- Call `removeLinksTo(stroke)` whenever a stroke is deleted
 
 ### Visual Feedback
 - Highlight nearest snappable point with a glowing ring while drawing
@@ -278,7 +295,7 @@ is computed against that stroke's own plane (via `getPlaneById(stroke.planeId)`)
 the currently active plane.
 
 **Hit area:** `intersectStrokes()` temporarily widens strokes while hit-testing (+20px touch,
-+14px pen, +6px mouse) so thin lines are easy to tap. Used by Select, Dim, and Erase.
++14px pen, +6px mouse) so thin lines are easy to tap. Used by Select, Dim, and Erase. It skips hidden strokes.
 
 ---
 
@@ -293,6 +310,8 @@ Select a closed shape → tap **Extrude** → set depth and bevel → tap **⬆ 
 - Solids are hit-tested *before* strokes in Select mode, because the source stroke sits
   underneath and would otherwise steal the tap
 - A selected solid glows blue
+- Geometry is plane-local, so `alignSolidToPlane()` is all it takes to follow a plane.
+  `movePlaneContents()` moves a plane's strokes and solids; `deletePlaneContents()` removes them
 
 ```javascript
 {
@@ -472,28 +491,74 @@ Each phase should result in something testable on a real device before moving on
 **Goal:** Turn closed sketches into 3D forms that behave like every other object in the app,
 fully usable on a phone.
 
-Done:
 - [x] Extrude rects, circles, and closed freehand loops along the plane normal
 - [x] Bevel with adjustable size and segments
-- [x] Select a solid (blue glow); undo a new solid; delete with Delete/Backspace on desktop
-- [x] Solids saved in autosave and in JSON export/import
-
-Fix first:
-- [ ] Delete a solid on a phone — Erase ignores solids and there is no Delete key, so Undo is the only way
-- [ ] Solid follows its plane when the plane moves (today it stays put, then jumps on reload)
-- [ ] Deleting a plane also deletes its solids (today they stay until reload)
-- [ ] Undo and Menu stay on-screen in portrait while Extrude is showing
-- [ ] Extrude panel shows only Depth and Bevel (leftover Start/End/Polar/Angle line fields appear too)
-- [ ] Save `endpointLinks` so linked lines survive a reload
-
-Then build:
+- [x] Select a solid (blue glow); undo a new solid; saved in autosave and JSON export/import
+- [x] Delete a solid with Erase (phone) or Delete/Backspace (desktop)
+- [x] Solid follows its plane when the plane moves; deleting the plane deletes its solids
+- [x] Extrude is a floating button, so Undo and Menu stay on-screen; its panel shows only Depth and Bevel
+- [x] Linked lines survive a reload, and follow group drags, plane moves, and typed or Dim edits
 - [ ] Move a solid by dragging it (undoable)
 - [ ] Edit depth and bevel after creation
 - [ ] Solid updates when its source shape is reshaped or moved
 - [ ] Hide/show solids along with their plane
 
-Not planned: true per-edge fillets. They need a CAD kernel, not a mesh library; the rounded
-bevel is the stand-in.
+---
+
+### Phase 10 — Build on Solids
+**Goal:** Build a form up piece by piece, instead of stopping at one extrusion.
+
+- [ ] **Draw on a solid's face** — tap a flat face to start a new sketch there
+  - Create a plane from the tapped face (raycast hit gives the point and face normal), with
+    an offset or draw order that keeps lines from flickering against the surface
+  - Groundwork: `restorePlane()` resets the normal of a custom-angle plane to Front's, so
+    fix that first or face sketches will break on reload
+  - Decide what happens to the new plane when its solid moves or is deleted
+- [ ] **Holes** — a closed shape drawn inside another cuts through when extruded
+  - `THREE.Shape.holes` handles this in `ExtrudeGeometry`; no boolean library needed
+  - Save the hole outlines with the solid, next to `shapePoints` / `arcData`
+
+---
+
+### Phase 11 — Keep and Share Ideas
+**Goal:** Try variations without losing the last one, and get an idea out of the app.
+
+- [ ] **Multiple sketches** — new, open, rename, duplicate, delete
+  - Today there is one autosave (`sketchpad_autosave`); migrate it to the first sketch
+  - Use IndexedDB. localStorage is small, and `save()` currently ignores a full-storage
+    error, so work could be lost silently. Show the user when a save fails
+- [ ] **STL export** — send solids to a 3D printer
+  - Units setting first: sketches have no real-world size, and slicers read STL as millimeters
+  - `three/addons/exporters/STLExporter.js`; convert from Y-up to Z-up for slicers
+  - Overlapping solids export as separate shells, not one merged body
+
+---
+
+### Phase 12 — More Ways to Make Shapes
+**Goal:** Cover the common forms that an extrusion can't make.
+
+- [ ] **Revolve** — spin a profile into a knob, vase, or wheel (`THREE.LatheGeometry`)
+  - Needs a simple way to pick the axis on a phone; Lathe always spins around local Y
+- [ ] **Reference photo on a plane** — trace over a picture of a real object
+  - Needs opacity, scale, and position controls; shrink large photos on import
+  - Depends on the IndexedDB storage from Phase 11
+- [ ] **Pipe along a line** — turn a stroke into a tube for handles and frames
+  (`THREE.TubeGeometry`), with an adjustable radius
+- [ ] **Angled planes** — sketch on a plane at any angle
+  - The numeric controls were removed for confusing users (Phase 6), so this needs something
+    simpler: a rotate handle on the plane that snaps to common angles
+  - `setPlaneRotation()` doesn't carry strokes or solids with it yet
+
+---
+
+## Out of Scope
+
+Phases 9–12 round out the app. Test any new idea against the purpose at the top: does it
+help someone see, change, or share an idea faster on a phone? These belong to CAD:
+
+- True fillets on chosen edges — they need a CAD kernel; the rounded bevel is the stand-in
+- Parametric history, constraints, and assemblies
+- Engineering drawings and STEP export
 
 ---
 
@@ -506,7 +571,7 @@ bevel is the stand-in.
   `THREE.Line` + `LineBasicMaterial`) — WebGL ignores linewidth on non-macOS
 - service-worker.js should cache CDN scripts for offline use. **It does not yet** — known gaps:
   - Local files are cache-first, so `CACHE_NAME` must be bumped on every release or installed
-    copies keep running old code. It has been `sketch3d-v8` since 2026-03-19
+    copies keep running old code
   - CDN scripts are fetched from the network and never stored, and `js/view-gizmo.js` is
     missing from the precache list
   - Paths are absolute (`/service-worker.js`, `start_url: "/"`), which will not resolve if the
@@ -521,13 +586,13 @@ bevel is the stand-in.
 
 ## Current Status
 
-**As of 2026-12-23: Phases 1–8 complete. Phase 9 (Solids) in progress.**
+**As of 2026-12-24: Phases 1–8 complete. Phase 9 (Solids) in progress.**
 
 The app is fully functional for multi-plane 3D sketching on mobile and desktop:
 - Draw straight lines, freehand curves, rectangles, and circles on Front, Top, or Right planes
 - Snap to endpoints and lines with visual indicator; toggle snapping on/off
 - Grid snap with adjustable resolution (0.25 / 0.5 / 1.0 / 2.0) per plane, toggleable
-- Select strokes, drag control points to reshape, delete with key or Erase tool
+- Select strokes, drag control points to reshape, delete with key or Erase tool (Erase also removes solids)
 - Coordinate input bar: type exact X/Y end point while drawing a line (Cartesian or polar L/°)
 - Live dimension label shows length/distance while drawing
 - Dim tool: tap any line → edit length; tap any circle → edit diameter; tap any rect → edit W and H independently; all center-pivot, undoable
@@ -537,8 +602,8 @@ The app is fully functional for multi-plane 3D sketching on mobile and desktop:
 - Set exact plane position via X/Y/Z fields in side panel; position updates live during gizmo drag
 - Snap the camera to standard views with the axis gizmo; save and restore named views
 - Copy, mirror, recolor, multi-select, and group-move strokes
-- Link line endpoints so connected lines move together (links are lost on reload)
-- Extrude closed shapes into beveled solids
+- Link line endpoints so connected lines move together
+- Extrude closed shapes into beveled solids that move and delete with their plane
 - Planes, strokes, solids, and views auto-saved to localStorage; survives page reload
 - PWA manifest and service worker in place, but offline use and updates need work (see Development Notes)
 - Export sketch as JSON; import from JSON file; export visible strokes as SVG
