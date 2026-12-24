@@ -1,0 +1,14 @@
+{
+  "name": "sketch3d-tests",
+  "private": true,
+  "description": "Browser tests for Sketch3D. Development only: the app itself needs no npm.",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "es-module-shims": "1.8.0",
+    "hammerjs": "2.0.8",
+    "playwright": "1.63.0",
+    "three": "0.160.0"
+  }
+}

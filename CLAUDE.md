@@ -52,6 +52,8 @@ Primary test device: Samsung S25 Ultra (Chrome on Android).
 │   ├── svg-export.js       ← Flatten visible strokes to a 2D SVG
 │   └── view-gizmo.js       ← Axis widget (top-right) — tap to snap the camera to a view
 │
+├── tests/                  ← Browser tests (development only — see Testing)
+│
 └── icons/
     ├── icon-192.png
     └── icon-512.png
@@ -559,6 +561,29 @@ help someone see, change, or share an idea faster on a phone? These belong to CA
 - True fillets on chosen edges — they need a CAD kernel; the rounded bevel is the stand-in
 - Parametric history, constraints, and assemblies
 - Engineering drawings and STEP export
+
+---
+
+## Testing
+
+`tests/` drives the real app in Chromium at phone sizes, tapping and dragging like a finger.
+The app itself still needs no npm; only the tests do.
+
+```bash
+cd tests
+npm install
+npx playwright install chromium   # first time only
+npm test                          # about 30 seconds
+npm test -- links                 # just one file
+```
+
+- Run the tests before every push, and add one for each bug fixed: it should fail before the
+  fix and pass after
+- `app.js` holds the helpers. Tests use grid coordinates (`app.tapAt(1, 1)`), so they work at
+  any screen size, and `tapAt` fails if a button is covering that spot
+- When changing a library version in index.html, change it in `tests/package.json` too
+- The tests don't replace a real phone: they can't judge how touch feels, and they don't cover
+  Safari
 
 ---
 
