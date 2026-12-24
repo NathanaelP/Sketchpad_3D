@@ -724,23 +724,30 @@ html, body {
   gap: 6px;
 }
 
-#coord-row-dim           { display: none; }
-#coord-row-dim-rect      { display: none; }
-#coord-row-extrude       { display: none; }
-#coord-row-extrude-bevel { display: none; }
-#extrude-commit-btn      { display: none; }
+/* Floats over the canvas while a closed shape is selected. Kept out of the toolbar,
+   which has no spare width on a phone, and in the corner so it never covers the drawing
+   on a short landscape screen. */
 #extrude-btn {
   display: none;
-  background: rgba(79, 195, 247, 0.12);
-  border: 1px solid rgba(79, 195, 247, 0.4);
-  color: rgba(79, 195, 247, 0.95);
+  position: fixed;
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  z-index: 11;
+  min-height: 44px;
+  padding: 0 22px;
+  border-radius: 22px;
+  background: rgba(16, 16, 32, 0.95);
+  border: 1px solid rgba(79, 195, 247, 0.6);
+  color: var(--accent-blue);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
 }
 
-#extrude-btn.visible {
-  display: inline-flex;
-}
-
-#extrude-btn.visible:hover { background: rgba(79, 195, 247, 0.25); }
+#extrude-btn.visible { display: block; }
+#extrude-btn:hover   { background: rgba(30, 50, 72, 0.98); }
 
 #extrude-commit-btn {
   align-self: flex-end;
@@ -768,7 +775,7 @@ html, body {
   font-weight: 600;
   color: rgba(255, 255, 255, 0.35);
   letter-spacing: 0.06em;
-  width: 28px;
+  min-width: 40px;
   text-transform: uppercase;
 }
 
@@ -895,7 +902,20 @@ html, body {
   #undo-btn,
   #menu-btn,
   #snap-btn           { width: 32px; height: 32px; font-size: 16px; }
-  #duplicate-btn,
-  #extrude-btn        { width: auto; padding: 0 8px; height: 32px; font-size: 11px; }
+  #duplicate-btn      { width: auto; padding: 0 8px; height: 32px; font-size: 11px; }
   .shape-dropdown-menu { min-width: 70px; }
+  #coord-bar          { left: 8px; transform: none; } /* clear of the view gizmo */
+}
+
+/* ── Narrow phones (360–400px): tighter still, so Menu isn't cut off ── */
+@media (max-width: 405px) {
+  #toolbar            { gap: 2px; padding: 0 4px; }
+  .tool-group         { gap: 0; padding: 2px; }
+  .tool-btn           { padding: 4px; }
+  .toolbar-center     { gap: 4px; }
+  .toolbar-right      { gap: 3px; }
+  #undo-btn,
+  #menu-btn,
+  #snap-btn           { width: 29px; }
+  #duplicate-btn      { padding: 0 5px; }
 }

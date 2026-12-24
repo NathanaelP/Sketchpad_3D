@@ -13,7 +13,7 @@ import {
   getSolids, restoreSolid, clearAllSolids,
   setSnapEnabled, isSnapEnabled,
   setLineWidth, getLineWidth,
-  deleteStrokesByPlane, moveStrokesToNewPlanePosition,
+  deletePlaneContents, movePlaneContents,
   copySelectedStroke, pasteStroke, mirrorSelectedStroke,
   setStrokeSelectCallback, setSelectedStrokeColor, clearSelectedStrokeColor,
   selectAllStrokes, deleteSelectedStrokes,
@@ -100,7 +100,7 @@ window.addEventListener('DOMContentLoaded', () => {
         if (!plane) return;
         const { x: ox, y: oy, z: oz } = plane.position;
         setPlanePosition(planeId, x, y, z);
-        moveStrokesToNewPlanePosition(planeId, x - ox, y - oy, z - oz);
+        movePlaneContents(planeId, x - ox, y - oy, z - oz);
         saveCb();
       },
       setPlaneRotation: (planeId, rx, ry, rz) => {
@@ -116,7 +116,7 @@ window.addEventListener('DOMContentLoaded', () => {
       saveCb();
     },
     (planeId) => {
-      deleteStrokesByPlane(planeId);
+      deletePlaneContents(planeId);
       deletePlane(planeId);
       updatePlaneList(getAllPlanes());
       saveCb();
@@ -285,7 +285,7 @@ window.addEventListener('DOMContentLoaded', () => {
       try {
         const data = importJSON(ev.target.result);
         // Clear existing state
-        getAllPlanes().forEach(p => { deleteStrokesByPlane(p.id); });
+        getAllPlanes().forEach(p => { deletePlaneContents(p.id); });
         clearAllSolids();
         clearAllPlanes();
         // Restore from imported data

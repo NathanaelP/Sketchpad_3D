@@ -25,6 +25,7 @@ export function save(planes, strokes, solids, bookmarks) {
       strokeColor:      s.strokeColor ?? null,
       points:           s.points.map(pt => ({ x: pt.x, y: pt.y, z: pt.z })),
       snapConnections:  [...s.snapConnections],
+      endpointLinks:    s.endpointLinks.map(l => ({ ...l })),
     })),
     solids: (solids || []).map(s => ({
       id:             s.id,
@@ -87,6 +88,7 @@ export function exportJSON(planes, strokes, solids, bookmarks) {
       strokeColor:     s.strokeColor ?? null,
       points:          s.points.map(pt => ({ x: pt.x, y: pt.y, z: pt.z })),
       snapConnections: [...s.snapConnections],
+      endpointLinks:   s.endpointLinks.map(l => ({ ...l })),
     })),
     solids: (solids || []).map(s => ({
       id:             s.id,

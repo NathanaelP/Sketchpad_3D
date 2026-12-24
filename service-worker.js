@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sketch3d-v8';
+const CACHE_NAME = 'sketch3d-v9';
 
 const PRECACHE_URLS = [
   '/',
