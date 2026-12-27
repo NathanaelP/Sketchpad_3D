@@ -75,11 +75,16 @@ class App {
     await this.tapAt(...to);
   }
 
+  // Two opposite corners of a rectangle, or a circle's center and a point on its edge
+  async shape(type, from, to) {
+    await this.tool(type);
+    await this.tapAt(...from);
+    await this.tapAt(...to);
+  }
+
   // A 2×2 square around the origin, selected
   async selectedSquare() {
-    await this.tool('rect');
-    await this.tapAt(-1, -1);
-    await this.tapAt(1, 1);
+    await this.shape('rect', [-1, -1], [1, 1]);
     await this.tool('select');
     await this.tapAt(0.6, 1); // off-center: the plane's move arrow covers the middle
   }

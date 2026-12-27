@@ -43,7 +43,9 @@ Works in all tool modes.
 
 ## Snap (🧲)
 
-The magnet button in the toolbar toggles snapping on/off (glows blue when active). When on, line start and end points snap to the nearest existing endpoint or point along a line within 36px. Freehand end snaps back to the start if you close the loop.
+The magnet button in the toolbar toggles snapping on/off (glows blue when active). When on, whatever you draw snaps to the nearest endpoint, corner, or edge within 36px. Freehand end snaps back to the start if you close the loop.
+
+Snapping to an endpoint, a corner, or a circle's center links the two, so they move together from then on. A linked line stretches to follow; a linked rectangle or circle moves as a whole and keeps its shape. To draw something that touches without linking, turn snapping off first.
 
 ---
 

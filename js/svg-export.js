@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { catmullRomCurve } from './curves.js';
+import { getDrawnPoints } from './curves.js';
 
 // Project a world-space point to SVG pixel coordinates using the camera.
 function project(pt, camera, w, h) {
@@ -22,11 +22,14 @@ export function exportSVG(planes, strokes, camera, renderer, lineWidth) {
   const paths = strokes
     .filter(s => s.threeObject && s.threeObject.visible !== false && s.points?.length >= 2)
     .map(s => {
-      const pts = catmullRomCurve(s.points, 20).map(pt => project(pt, camera, w, h));
-      const d   = pts
+      const pts = getDrawnPoints(s).map(pt => project(pt, camera, w, h));
+      // These end where they start: close the path instead, so the last corner is joined
+      const closed = s.type === 'rect' || s.type === 'circle';
+      if (closed) pts.pop();
+      const d = pts
         .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`)
-        .join(' ');
-      return `  <path d="${d}" stroke="${s.color}" stroke-width="${lineWidth}" `
+        .join(' ') + (closed ? ' Z' : '');
+      return `  <path d="${d}" stroke="${s.strokeColor || s.color}" stroke-width="${lineWidth}" `
            + `fill="none" stroke-linecap="butt" stroke-linejoin="round"/>`;
     });
 

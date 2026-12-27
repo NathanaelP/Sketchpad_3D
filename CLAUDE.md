@@ -226,6 +226,8 @@ directly through each control point, which feels natural and intuitive.
 - Always smooth through `catmullRomCurve()`, never `CatmullRomCurve3` directly: with exactly two
   points, Three.js overshoots the start by about 2% of the line's length
 - `rect`: geometry = `[...points, points[0]]` passed directly (no smoothing)
+- `getDrawnPoints(stroke)` in curves.js returns the points a stroke is really drawn through. Use it
+  when the visible shape matters (SVG export, snapping): `points` holds only a circle's center and rim
 - `circle`: geometry = 65 world-space points computed via `computeCircleGeometry(center, rim, plane)` — stored as 2 semantic points only; recomputed on every `regenerateStrokeGeometry` call
 
 ---
@@ -260,11 +262,18 @@ visually (blue glow = on, dimmed = off). Default: on.
   directions via `endpointLinks`; moving either one moves the other
 - This holds however the stroke moves: handle drag, group drag, typed coordinates, Dim
   resize, plane move, and undo of any of these
-- `propagateEndpointLinks()` carries one moved point through chains (A→B→C); a visited set
-  stops loops. `pullLinkedStrokes(ids)` does it for whole strokes — call it after any new
-  code that moves strokes
-- Links may cross planes
-- Snapping to the *middle* of a line does not create a link
+- What can be linked: both ends of a line or freehand stroke, all four corners of a rect, and the
+  center and rim point of a circle. Drawing any shape onto one of these links it
+- A linked line stretches: only the linked end moves. A linked **rect or circle is carried as a
+  whole**, so it keeps its shape, and anything attached to it comes along. Dragging a shape's own
+  handle still reshapes it
+- `followLinks([{ stroke, index }])` does all of this for points that have just moved, through
+  chains and loops. `pullLinkedStrokes(ids)` calls it for whole strokes — call it after any new
+  code that moves strokes. `moveHandle()` moves one control point and its links
+- Links may cross planes, but only where the points really meet. A rect or circle always stays on
+  its own plane, so snapping one to a point off that plane lines it up without linking
+- Snapping to the *middle* of a line, or to the edge of a rect or circle, does not create a link
+- There is no way to unlink yet, except to erase. Drawing with 🧲 off avoids linking
 - Links are saved in autosave and JSON export. Every stroke must have an `endpointLinks`
   array, even an empty one, including copies
 - Call `removeLinksTo(stroke)` whenever a stroke is deleted
@@ -620,11 +629,6 @@ npm test -- links                 # just one file
     missing from the precache list
   - Paths are absolute (`/service-worker.js`, `start_url: "/"`), which will not resolve if the
     app is served from a GitHub Pages project path such as `/Sketchpad_3D/`
-- Known gaps where rects and circles are treated like open curves through their stored points:
-  - `svg-export.js` draws a rect as an open curve and a circle as a straight line
-  - `findLineSnap()` can't snap to a circle's edge or to a rect's fourth side
-  - Drawing a rect or circle onto another stroke's endpoint snaps but doesn't link
-    (`commitRect()` / `commitCircle()` never receive the snap)
 - Avoid jQuery or any UI framework — vanilla JS only
 - main.js initializes all modules and wires event flow between them
 - When adding a feature, identify which file owns it before writing any code
@@ -651,7 +655,7 @@ The app is fully functional for multi-plane 3D sketching on mobile and desktop:
 - Set exact plane position via X/Y/Z fields in side panel; position updates live during gizmo drag
 - Snap the camera to standard views with the axis gizmo; save and restore named views
 - Copy, mirror, recolor, multi-select, and group-move strokes
-- Link line endpoints so connected lines move together
+- Link lines and shapes at their endpoints and corners so they move together
 - Extrude closed shapes into beveled solids; drag them, change their depth and bevel, and they
   follow their sketch and plane
 - Planes, strokes, solids, and views auto-saved to localStorage; survives page reload

@@ -130,6 +130,21 @@ test.describe('dragging a solid', () => {
     expect(min[2], 'and not toward or away from you').toBeCloseTo(-0.58, 1);
   });
 
+  test('a box sharing its corner comes along without being distorted', async ({ app, page }) => {
+    await app.cube();
+    await app.shape('rect', [1, -1], [1.75, -2.5]);
+    const before = await app.sketch();
+    expect(before.strokes.map(s => s.links)).toEqual([1, 1]);
+
+    await app.tool('select');
+    await app.drag([0.5, -0.5, 1], [0, 0, 1]);
+    const { strokes: [, neighbor] } = await app.sketch();
+    expect(neighbor.points).toEqual([[0.5, -0.5, 0], [1.25, -0.5, 0], [1.25, -2, 0], [0.5, -2, 0]]);
+
+    await page.tap('#undo-btn');
+    expect((await app.sketch()).strokes.map(s => s.points)).toEqual(before.strokes.map(s => s.points));
+  });
+
   test('a shaky tap only selects it', async ({ app, page }) => {
     await app.cube();
     const before = await app.sketch();
@@ -224,8 +239,9 @@ test.describe('a solid follows its sketch', () => {
     await app.tapAt(-1.25, -2);
     await page.fill('#coord-end-x', '-1.5');
     const { solids: [solid], strokes: [square] } = await app.sketch();
-    expect(square.points[0]).toEqual([-1.5, -1, 0]);
-    expect(solid.min[0]).toBeCloseTo(-1.58, 1);
+    expect(square.points).toEqual([[-1.5, -1, 0], [0.5, -1, 0], [0.5, 1, 0], [-1.5, 1, 0]]);
+    expect(solid.min).toEqual([-1.58, -1.08, -0.08]);
+    expect(solid.max).toEqual([0.58, 1.08, 1.08]);
   });
 
   test('a circle and a freehand loop too', async ({ app, page }) => {

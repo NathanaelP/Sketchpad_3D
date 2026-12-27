@@ -47,7 +47,7 @@ let freehandStartSnap = null; // {point, strokeId} | null — snap at freehand s
 // Select tool
 let selectedStroke    = null;
 const selectedStrokeIds = new Set(); // all selected IDs (primary + multi-select)
-let dragState         = null; // { stroke, pointIndex, handleMesh, oldPoint }
+let dragState         = null; // { stroke, pointIndex, oldPoint }
 let selectEditOldPoints = null; // snapshot of stroke.points before coord bar edits (for undo)
 let planeDragState    = null; // { plane, axis, helperPlane, startHitPt, startPos }
 let groupDragState    = null; // { plane, startHitPt, startPositions: Map<id, points[]> }
@@ -1185,7 +1185,8 @@ function handleShapeTap(e) {
         })();
     if (!point) return;
 
-    startPoint = point;
+    startPoint      = point;
+    startSnapTarget = snap;
     placeStartMarker(startPoint, plane.color);
     hideSnapIndicator();
     drawState = STATE_AWAITING_SECOND;
@@ -1203,10 +1204,11 @@ function handleShapeTap(e) {
     if (!point) return;
 
     if (activeTool === 'rect') {
-      commitRect(startPoint, point, plane);
+      commitRect(startPoint, point, plane, startSnapTarget, snap);
     } else {
-      commitCircle(startPoint, point, plane);
+      commitCircle(startPoint, point, plane, startSnapTarget, snap);
     }
+    startSnapTarget = null;
     hideSnapIndicator();
     removeLinePreview();
     hideDimensionLabel();
@@ -1214,7 +1216,7 @@ function handleShapeTap(e) {
   }
 }
 
-function commitRect(p1, p2, plane) {
+function commitRect(p1, p2, plane, startSnap, endSnap) {
   // Compute 4 right-angle corners in plane-local space, then convert back to world
   const l1 = worldToPlaneLocal(p1, plane);
   const l2 = worldToPlaneLocal(p2, plane);
@@ -1249,17 +1251,21 @@ function commitRect(p1, p2, plane) {
     handleGroupRef:  handleGroup,
   };
   handleGroup.children.forEach(mesh => { mesh.userData.strokeId = stroke.id; });
+  _applySnapConnections(stroke, startSnap, endSnap);
+
   strokes.push(stroke);
   pushHistory({ action: 'add_stroke', strokeId: stroke.id });
   saveCb?.();
 }
 
-function commitCircle(centerPt, rimPt, plane) {
-  const controlPoints = [
-    { x: centerPt.x, y: centerPt.y, z: centerPt.z },
-    { x: rimPt.x,    y: rimPt.y,    z: rimPt.z    },
-  ];
-  const geomPts     = computeCircleGeometry(centerPt, rimPt, plane);
+function commitCircle(centerPt, rimPt, plane, startSnap, endSnap) {
+  // Like a rect's corners, both points belong on the plane even if a snap target isn't
+  const controlPoints = [centerPt, rimPt].map(pt => {
+    const local = worldToPlaneLocal(pt, plane);
+    const { x, y, z } = planeLocalToWorld(local.x, local.y, plane);
+    return { x, y, z };
+  });
+  const geomPts     = computeCircleGeometry(...controlPoints, plane);
   const lineObj     = buildLineObject(geomPts, plane.color, true);
   const handleGroup = buildHandleGroup(controlPoints, plane.color);
   handleGroup.visible = false;
@@ -1284,6 +1290,8 @@ function commitCircle(centerPt, rimPt, plane) {
     handleGroupRef:  handleGroup,
   };
   handleGroup.children.forEach(mesh => { mesh.userData.strokeId = stroke.id; });
+  _applySnapConnections(stroke, startSnap, endSnap);
+
   strokes.push(stroke);
   pushHistory({ action: 'add_stroke', strokeId: stroke.id });
   saveCb?.();
@@ -1369,7 +1377,8 @@ function deleteStroke(strokeId) {
 function _applySnapConnections(newStroke, startSnap, endSnap) {
   const snaps = [
     { snap: startSnap, myIndex: 0 },
-    { snap: endSnap,   myIndex: newStroke.points.length - 1 },
+    // A rect's second tap sets the corner opposite the first
+    { snap: endSnap,   myIndex: newStroke.type === 'rect' ? 2 : newStroke.points.length - 1 },
   ];
   for (const { snap, myIndex } of snaps) {
     if (!snap) continue;
@@ -1381,8 +1390,11 @@ function _applySnapConnections(newStroke, startSnap, endSnap) {
     if (!target.snapConnections.includes(newStroke.id))
       target.snapConnections.push(newStroke.id);
 
-    // Build typed endpoint link only when snap matched an actual endpoint (not mid-line)
-    if (snap.pointIndex !== undefined) {
+    // Link only when the snap matched an actual endpoint (not mid-line) and the two really
+    // meet: a rect or circle stays on its own plane even if the snap target is on another
+    const mine  = newStroke.points[myIndex];
+    const meets = Math.hypot(mine.x - snap.point.x, mine.y - snap.point.y, mine.z - snap.point.z) < 1e-4;
+    if (snap.pointIndex !== undefined && meets) {
       const theirIndex = snap.pointIndex;
       if (!newStroke.endpointLinks.some(l => l.targetId === snap.strokeId && l.myIndex === myIndex))
         newStroke.endpointLinks.push({ targetId: snap.strokeId, myIndex, theirIndex });
@@ -1402,32 +1414,81 @@ function removeLinksTo(stroke) {
   });
 }
 
-function propagateEndpointLinks(stroke, movedIndex, newPos, visited = new Set()) {
-  if (visited.has(stroke.id)) return;
-  visited.add(stroke.id);
-
-  for (const link of stroke.endpointLinks) {
-    if (link.myIndex !== movedIndex) continue;
-    const target = strokes.find(s => s.id === link.targetId);
-    if (!target) continue;
-
-    target.points[link.theirIndex] = { ...newPos };
-    const hMesh = target.handleGroupRef?.children[link.theirIndex];
-    if (hMesh) hMesh.position.set(newPos.x, newPos.y, newPos.z);
-    regenerateStrokeGeometry(target);
-    propagateEndpointLinks(target, link.theirIndex, newPos, visited);
-  }
+// Put one control point somewhere. Doesn't redraw the stroke or move anything else.
+function setPoint(stroke, index, { x, y, z }) {
+  stroke.points[index] = { x, y, z };
+  stroke.handleGroupRef.children[index]?.position.set(x, y, z);
 }
 
-// After a set of strokes has moved together, pull along any strokes linked from outside it.
-// The rest of the set counts as visited because those strokes are already in place.
+function shiftPoint(stroke, index, shift) {
+  const { x, y, z } = stroke.points[index];
+  setPoint(stroke, index, { x: x + shift.x, y: y + shift.y, z: z + shift.z });
+}
+
+// Move a control point the way dragging its handle does, along with everything linked to it
+function moveHandle(stroke, index, pos) {
+  const moved = [index];
+  if (stroke.type === 'circle' && index === 0) { // the center carries the whole circle
+    shiftPoint(stroke, 1, new THREE.Vector3().subVectors(pos, stroke.points[0]));
+    moved.push(1);
+  }
+  setPoint(stroke, index, pos);
+  regenerateStrokeGeometry(stroke);
+  followLinks(moved.map(i => ({ stroke, index: i })));
+}
+
+// Bring along everything linked to points that have just moved.
+// moved: [{ stroke, index }], already in their new places
+//
+// A line or freehand stroke stretches: only its linked end moves. A rect or circle is carried
+// as a whole, so it keeps its shape, and whatever is linked to the rest of it comes along too.
+function followLinks(moved) {
+  const key     = (stroke, index) => `${stroke.id}:${index}`;
+  const settled = new Set(moved.map(m => key(m.stroke, m.index)));
+  const sources = new Set(moved.map(m => m.stroke)); // already as the user wants them
+  const changed = new Set();
+  const queue   = [...moved];
+  const pulled  = new Map(); // rect or circle → how far each of its linked points was pulled
+
+  while (queue.length || pulled.size) {
+    if (queue.length) {
+      const { stroke, index } = queue.shift();
+      for (const link of stroke.endpointLinks) {
+        if (link.myIndex !== index) continue;
+        const target = strokes.find(s => s.id === link.targetId);
+        if (!target || settled.has(key(target, link.theirIndex))) continue;
+
+        const pull = new THREE.Vector3().subVectors(stroke.points[index], target.points[link.theirIndex]);
+        setPoint(target, link.theirIndex, stroke.points[index]);
+        settled.add(key(target, link.theirIndex));
+        changed.add(target);
+        queue.push({ stroke: target, index: link.theirIndex });
+        if ((target.type === 'rect' || target.type === 'circle') && !sources.has(target)) {
+          pulled.set(target, [...(pulled.get(target) ?? []), pull]);
+        }
+      }
+    } else {
+      // Every direct link is in place, so carry the rest of one pulled shape. If its points
+      // were pulled different ways, the rest goes by the average.
+      const [shape, pulls] = pulled.entries().next().value;
+      pulled.delete(shape);
+      const shift = pulls.reduce((sum, p) => sum.add(p), new THREE.Vector3()).divideScalar(pulls.length);
+      shape.points.forEach((_, index) => {
+        if (settled.has(key(shape, index))) return;
+        shiftPoint(shape, index, shift);
+        settled.add(key(shape, index));
+        queue.push({ stroke: shape, index });
+      });
+    }
+  }
+  changed.forEach(regenerateStrokeGeometry);
+}
+
+// After whole strokes have moved or been reshaped, bring along everything linked to them
 function pullLinkedStrokes(movedIds) {
-  movedIds.forEach(id => {
-    const stroke = strokes.find(s => s.id === id);
-    if (!stroke) return;
-    const alreadyMoved = movedIds.filter(other => other !== id);
-    stroke.points.forEach((pt, i) => propagateEndpointLinks(stroke, i, pt, new Set(alreadyMoved)));
-  });
+  followLinks(strokes
+    .filter(s => movedIds.includes(s.id))
+    .flatMap(stroke => stroke.points.map((_, index) => ({ stroke, index }))));
 }
 
 // ─── Snap indicator ───────────────────────────────────────────────────────────
@@ -1534,17 +1595,8 @@ function handleSelectPointerDown(e) {
       dragState = {
         stroke,
         pointIndex,
-        handleMesh: hitMesh,
         oldPoint: { ...stroke.points[pointIndex] },
       };
-      // For circle center drag, pre-compute vector from center to rim so it moves rigidly
-      if (stroke.type === 'circle' && pointIndex === 0) {
-        dragState.rimOffset = {
-          x: stroke.points[1].x - stroke.points[0].x,
-          y: stroke.points[1].y - stroke.points[0].y,
-          z: stroke.points[1].z - stroke.points[0].z,
-        };
-      }
       drawState = SELECT_HANDLE_DRAGGING;
       renderer.domElement.setPointerCapture(e.pointerId);
       return;
@@ -1593,20 +1645,7 @@ function handleSelectDrag(e) {
   const pt = getPlaneIntersection(e, plane.meshRef);
   if (!pt) return;
 
-  const { stroke, pointIndex, handleMesh } = dragState;
-
-  // Circle center drag: move rim by same rigid offset so the circle translates without resizing
-  if (stroke.type === 'circle' && pointIndex === 0 && dragState.rimOffset) {
-    const ro = dragState.rimOffset;
-    stroke.points[1] = { x: pt.x + ro.x, y: pt.y + ro.y, z: pt.z + ro.z };
-    stroke.handleGroupRef.children[1]?.position.set(stroke.points[1].x, stroke.points[1].y, stroke.points[1].z);
-    propagateEndpointLinks(stroke, 1, stroke.points[1]);
-  }
-
-  stroke.points[pointIndex] = { x: pt.x, y: pt.y, z: pt.z };
-  handleMesh.position.set(pt.x, pt.y, pt.z);
-  regenerateStrokeGeometry(stroke);
-  propagateEndpointLinks(stroke, pointIndex, stroke.points[pointIndex]);
+  moveHandle(dragState.stroke, dragState.pointIndex, pt);
 }
 
 function handleSelectPointerUp(e) {
@@ -2252,15 +2291,7 @@ export function undoLast() {
     const stroke = strokes.find(s => s.id === entry.strokeId);
     if (!stroke) return;
 
-    stroke.points[entry.pointIndex] = { ...entry.oldPoint };
-
-    const handleMesh = stroke.handleGroupRef.children[entry.pointIndex];
-    if (handleMesh) {
-      handleMesh.position.set(entry.oldPoint.x, entry.oldPoint.y, entry.oldPoint.z);
-    }
-
-    regenerateStrokeGeometry(stroke);
-    propagateEndpointLinks(stroke, entry.pointIndex, entry.oldPoint);
+    moveHandle(stroke, entry.pointIndex, entry.oldPoint);
     saveCb?.();
 
   } else if (entry.action === 'edit_line_endpoints') {

@@ -58,3 +58,12 @@ export function catmullRomCurve(points, segmentsPerSpan = 20) {
 
   return curve.getPoints(total).map(v => ({ x: v.x, y: v.y, z: v.z }));
 }
+
+// The points a stroke is drawn through on screen, in world space. Use this instead of
+// stroke.points when the visible shape matters: a circle only stores its center and rim.
+export function getDrawnPoints(stroke) {
+  const { instanceStart: from, instanceEnd: to } = stroke.lineRef.geometry.attributes;
+  const at  = (attr, i) => ({ x: attr.getX(i), y: attr.getY(i), z: attr.getZ(i) });
+  const pts = Array.from({ length: from.count }, (_, i) => at(from, i));
+  return [...pts, at(to, to.count - 1)];
+}
