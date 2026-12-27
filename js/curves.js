@@ -45,8 +45,16 @@ export function catmullRomCurve(points, segmentsPerSpan = 20) {
   if (points.length < 2) return points;
 
   const vectors = points.map(p => new THREE.Vector3(p.x, p.y, p.z));
-  const curve   = new THREE.CatmullRomCurve3(vectors, false, 'catmullrom', 0.5);
   const total   = (points.length - 1) * segmentsPerSpan + 1;
+
+  // Two points make a straight line. Don't use CatmullRomCurve3 for it: with exactly two
+  // points it runs backwards first, overshooting the start by about 2% of the length.
+  if (vectors.length === 2) {
+    const [a, b] = vectors;
+    return Array.from({ length: total + 1 }, (_, i) => ({ ...a.clone().lerp(b, i / total) }));
+  }
+
+  const curve = new THREE.CatmullRomCurve3(vectors, false, 'catmullrom', 0.5);
 
   return curve.getPoints(total).map(v => ({ x: v.x, y: v.y, z: v.z }));
 }
