@@ -21,6 +21,17 @@ Open the app in Chrome (Android or desktop) and tap **Add to Home Screen** from 
 
 ---
 
+## Solids
+
+1. Draw a rectangle, circle, or closed freehand loop.
+2. Select it, tap **Extrude** in the bottom-right corner, set the depth and bevel, and tap **Solid**.
+
+With the Select tool, tap a solid to change its depth or bevel, or drag it to move it along its
+plane. Its sketch moves with it, and if you change the sketch, the solid updates to match. Erase
+removes the solid and keeps the sketch.
+
+---
+
 ## Camera Navigation
 
 - **One finger drag** — orbit
@@ -54,9 +65,9 @@ Each sketch plane is a flat 3D surface with a colored grid. All strokes on a pla
 |---------|--------|
 | Tap row | Make active drawing surface |
 | Tap name | Rename inline |
-| ✎ | Toggle stroke visibility |
+| ✎ | Toggle stroke and solid visibility |
 | 👁 | Toggle grid visibility |
-| 🗑 | Delete plane and all its strokes |
+| 🗑 | Delete plane with all its strokes and solids |
 
 Default colors cycle through: Blue, Red, Green, Orange, Purple, Teal.
 

@@ -237,7 +237,7 @@ function renderPlaneRow(plane, canDelete) {
   // Lines visibility toggle (pencil icon)
   const linesBtn = document.createElement('button');
   linesBtn.className = 'vis-btn' + (plane.linesVisible ? '' : ' hidden');
-  linesBtn.title     = 'Toggle lines visibility';
+  linesBtn.title     = 'Toggle lines and solids';
   linesBtn.innerHTML = '&#9998;'; // ✎
   linesBtn.addEventListener('click', (e) => {
     e.stopPropagation();

@@ -84,7 +84,7 @@ class App {
     await this.tapAt(0.6, 1); // off-center: the plane's move arrow covers the middle
   }
 
-  // The square, extruded to z = 1
+  // The square, extruded to z = 1 and left selected. Its bevel adds 0.08 on every side.
   async cube() {
     await this.selectedSquare();
     await this.page.tap('#extrude-btn');
@@ -96,6 +96,11 @@ class App {
       document.getElementById('add-plane-btn').click();
       document.querySelector(`.orient-btn[data-orient=${o}]`).click();
     }, orientation);
+  }
+
+  // The ✎ button in the side panel: hide or show what's drawn on the first plane
+  async toggleDrawings() {
+    await this.page.evaluate(() => document.querySelector('.vis-btn[title="Toggle lines and solids"]').click());
   }
 
   // Type a position into the active plane's X/Y/Z fields
@@ -121,10 +126,19 @@ class App {
           links: s.endpointLinks.length,
           selected: s.selected,
         })),
-        solids: getSolids().map(s => ({
-          position: s.meshRef.position.toArray().map(round),
-          selected: s.meshRef.material.emissive.getHex() !== 0,
-        })),
+        solids: getSolids().map(s => {
+          s.meshRef.geometry.computeBoundingBox();
+          s.meshRef.updateMatrixWorld();
+          const { min, max } = s.meshRef.geometry.boundingBox.clone().applyMatrix4(s.meshRef.matrixWorld);
+          return {
+            position: s.meshRef.position.toArray().map(round),
+            min: min.toArray().map(round), // opposite corners of the space it fills, bevel included
+            max: max.toArray().map(round),
+            depth: s.depth,
+            selected: s.meshRef.material.emissive.getHex() !== 0,
+            visible: s.meshRef.visible,
+          };
+        }),
       };
     });
   }

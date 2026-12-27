@@ -33,6 +33,15 @@ test('each mode shows only its own rows, in any order', async ({ app, page }) =>
   expect(await app.barRows()).toEqual(['coord-row-dim-rect']);
 });
 
+test('a solid shows its depth and bevel while selected', async ({ app }) => {
+  await app.cube();
+  expect(await app.barRows()).toEqual(EXTRUDE.slice(0, 2));
+  await app.tapAt(-1.8, -2.6);
+  expect(await app.barRows()).toEqual([]);
+  await app.tapAt(0.5, -0.5, 1);
+  expect(await app.barRows()).toEqual(EXTRUDE.slice(0, 2));
+});
+
 test('tapping empty space cancels Extrude', async ({ app, page }) => {
   await app.selectedSquare();
   await page.tap('#extrude-btn');
