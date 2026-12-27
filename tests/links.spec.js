@@ -119,3 +119,86 @@ test('erasing a linked line leaves no dangling links', async ({ app }) => {
   expect(strokes[0].endpointLinks).toEqual([]);
   expect(strokes[0].snapConnections).toEqual([]);
 });
+
+test.describe('rectangles and circles', () => {
+  // Select the line from (-1.5,-3) to (-0.5,-2) and type a new height for its far end
+  async function raiseLineEnd(app, page, y) {
+    await app.tool('select');
+    await app.tapAt(-1, -2.5);
+    await page.fill('#coord-end-y', String(y));
+  }
+
+  for (const [type, from, to, moved] of [
+    ['rect',   [-0.5, -2], [1, -3], [[-0.5, -1, 0], [1, -1, 0], [1, -2, 0], [-0.5, -2, 0]]],
+    ['rect',   [1, -3], [-0.5, -2], [[1, -2, 0], [-0.5, -2, 0], [-0.5, -1, 0], [1, -1, 0]]],
+    ['circle', [-0.5, -2], [0.5, -2], [[-0.5, -1, 0], [0.5, -1, 0]]],
+    ['circle', [0.5, -2], [-0.5, -2], [[0.5, -1, 0], [-0.5, -1, 0]]],
+  ]) {
+    test(`a ${type} drawn from ${from} to ${to} links to a line there, and moves without changing shape`, async ({ app, page }) => {
+      await app.line([-1.5, -3], [-0.5, -2]);
+      await app.shape(type, from, to);
+      const before = (await app.sketch()).strokes;
+      expect(before.map(s => s.links)).toEqual([1, 1]);
+
+      await raiseLineEnd(app, page, -1);
+      expect((await app.sketch()).strokes[1].points).toEqual(moved);
+
+      await page.tap('#undo-btn');
+      expect((await app.sketch()).strokes.map(s => s.points)).toEqual(before.map(s => s.points));
+    });
+  }
+
+  test('a line links to every corner of a rectangle', async ({ app }) => {
+    await app.shape('rect', [-1, -2], [1, -3.5]);
+    await app.line([-1.5, -1], [-1, -2]);
+    await app.line([1.5, -1], [1, -2]);
+    await app.line([1.5, -4.25], [1, -3.5]);
+    await app.line([-1.5, -4.25], [-1, -3.5]);
+    expect((await app.sketch()).strokes.map(s => s.links)).toEqual([4, 1, 1, 1, 1]);
+  });
+
+  test('anything attached to the far side of a carried shape comes along', async ({ app, page }) => {
+    await app.line([-1.5, -3], [-0.5, -2]);
+    await app.shape('rect', [-0.5, -2], [0.75, -3]);
+    await app.line([0.75, -3], [1.5, -4]);
+    await raiseLineEnd(app, page, -1);
+    const [, , last] = (await app.sketch()).strokes;
+    expect(last.points).toEqual([[0.75, -2, 0], [1.5, -4, 0]]);
+  });
+
+  test('a line from center to rim resizes the circle with Dim', async ({ app, page }) => {
+    await app.shape('circle', [0, -2.5], [1, -2.5]);
+    await app.line([1, -2.5], [0, -2.5]);
+    expect((await app.sketch()).strokes.map(s => s.links)).toEqual([2, 2]);
+    await app.tool('annotate');
+    await app.tapAt(0.5, -2.5);
+    await page.fill('#dim-length-input', '1.5');
+    const [circle] = (await app.sketch()).strokes;
+    expect(circle.points).toEqual([[-0.25, -2.5, 0], [1.25, -2.5, 0]]);
+  });
+
+  test('dragging a corner still reshapes that rectangle, even in a ring of linked shapes', async ({ app }) => {
+    await app.shape('rect', [-1, -2], [1, -3.5]);
+    await app.line([-1, -2], [1, -2]); // along its top edge, linked at both ends
+    await app.tool('select');
+    await app.tapAt(0, -3.5);
+    await app.drag([1, -3.5], [1.5, -4]);
+    const [rect, line] = (await app.sketch()).strokes;
+    expect(rect.points[0]).toEqual([-1, -2, 0]);
+    expect(rect.points[2][0]).toBeGreaterThan(1.3);
+    expect(line.points).toEqual([[-1, -2, 0], [1, -2, 0]]);
+  });
+
+  test('a shape does not link to a point it only lines up with from this angle', async ({ app }) => {
+    await app.line([-1.5, -2], [-0.5, -1]);
+    await app.addPlane('front');
+    await app.movePlane('z', 1);
+    for (const [type, to] of [['rect', [1, -2.5, 1]], ['circle', [0.25, -1.75, 1]]]) {
+      await app.shape(type, [-0.5, -1], to); // starts at the line's end, on the plane behind
+    }
+    const [line, rect, circle] = (await app.sketch()).strokes;
+    expect([line.links, rect.links, circle.links]).toEqual([0, 0, 0]);
+    expect(rect.points[0][2], 'drawn on its own plane').toBe(1);
+    expect(circle.points[0][2]).toBe(1);
+  });
+});

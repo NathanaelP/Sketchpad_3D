@@ -38,12 +38,23 @@ test('from behind, a solid without a bevel is erased before its own outline', as
   expect(strokes).toHaveLength(1);
 });
 
-test('Erase ignores shapes on a plane whose lines are hidden', async ({ app, page }) => {
+test('Erase ignores shapes on a plane whose lines are hidden', async ({ app }) => {
   await app.selectedSquare();
-  await page.evaluate(() => document.querySelector('.vis-btn[title="Toggle lines visibility"]').click());
+  await app.toggleDrawings();
   await app.tool('erase');
   await app.tapAt(0.6, 1);
   expect((await app.sketch()).strokes).toHaveLength(1);
+});
+
+test('Undo reverts a typed change that was never confirmed with Enter', async ({ app, page }) => {
+  await app.line([-1.5, -2], [0.5, -2]);
+  await app.tool('annotate');
+  await app.tapAt(-0.5, -2);
+  await page.fill('#dim-length-input', '1');
+  await page.tap('#undo-btn');
+  const { strokes } = await app.sketch();
+  expect(strokes, 'the line itself is kept').toHaveLength(1);
+  expect(strokes[0].points).toEqual([[-1.5, -2, 0], [0.5, -2, 0]]);
 });
 
 test('one Ctrl+Z undoes one step', async ({ app, page }) => {

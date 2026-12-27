@@ -47,7 +47,7 @@ let freehandStartSnap = null; // {point, strokeId} | null — snap at freehand s
 // Select tool
 let selectedStroke    = null;
 const selectedStrokeIds = new Set(); // all selected IDs (primary + multi-select)
-let dragState         = null; // { stroke, pointIndex, handleMesh, oldPoint }
+let dragState         = null; // { stroke, pointIndex, oldPoint }
 let selectEditOldPoints = null; // snapshot of stroke.points before coord bar edits (for undo)
 let planeDragState    = null; // { plane, axis, helperPlane, startHitPt, startPos }
 let groupDragState    = null; // { plane, startHitPt, startPositions: Map<id, points[]> }
@@ -76,6 +76,8 @@ let dimOldPoints      = null; // snapshot before dim edit (for undo)
 const solids          = [];
 let selectedSolidId   = null;
 let extrudeSourceStroke = null; // stroke queued for extrusion
+let solidDrag         = null; // see startSolidDrag
+let solidEditOld      = null; // settings before the current depth/bevel edit (for undo)
 
 // Snap helpers — return null when snapping is disabled
 function snapEndpoint(sx, sy) {
@@ -102,6 +104,10 @@ export function initDrawing(sceneRef, cameraRef, rendererRef, getActivePlane, sa
   canvas.addEventListener('pointerdown', onPointerDown);
   canvas.addEventListener('pointerup',   onPointerUp);
   canvas.addEventListener('pointermove', onPointerMove);
+  // The system can take over a touch mid-drag (e.g. a notification): finish the drag there
+  canvas.addEventListener('pointercancel', (e) => {
+    if (activeTool === 'select') handleSelectPointerUp(e);
+  });
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -570,20 +576,21 @@ function initCoordBar() {
 
   // Extrude panel
   document.getElementById('extrude-btn')?.addEventListener('click', () => {
-    if (selectedStroke && isExtrudableStroke(selectedStroke)) showExtrudePanel(selectedStroke);
+    if (!selectedStroke || !isExtrudableStroke(selectedStroke)) return;
+    const existing = solids.find(s => s.sourceStrokeId === selectedStroke.id);
+    if (existing) selectSolid(existing); // already extruded — edit that solid instead of stacking another
+    else showExtrudePanel(selectedStroke);
   });
   document.getElementById('extrude-commit-btn')?.addEventListener('click', () => commitExtrude());
-  document.getElementById('extrude-depth-input')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter')  { e.preventDefault(); commitExtrude(); }
-    if (e.key === 'Escape') { e.preventDefault(); hideCoordBar(); }
-  });
-  document.getElementById('extrude-bevel-size')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter')  { e.preventDefault(); commitExtrude(); }
-    if (e.key === 'Escape') { e.preventDefault(); hideCoordBar(); }
-  });
-  document.getElementById('extrude-bevel-segs')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter')  { e.preventDefault(); commitExtrude(); }
-    if (e.key === 'Escape') { e.preventDefault(); hideCoordBar(); }
+  // The same fields set up a new solid and edit a selected one, which updates as you type
+  EXTRUDE_INPUTS.forEach(id => {
+    const input = document.getElementById(id);
+    input?.addEventListener('input', onSolidEditInput);
+    input?.addEventListener('change', commitSolidEdit);
+    input?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter')  { e.preventDefault(); if (extrudeSourceStroke) commitExtrude(); else input.blur(); }
+      if (e.key === 'Escape') { e.preventDefault(); if (extrudeSourceStroke) hideCoordBar();  else deselectAll(); }
+    });
   });
 }
 
@@ -877,6 +884,7 @@ function onPointerDown(e) {
     hideSnapIndicator();
 
   } else if (activeTool === 'select') {
+    if (solidDrag) return; // ignore a second finger or resting palm
     if (!handleGizmoPointerDown(e)) handleSelectPointerDown(e);
   }
 }
@@ -953,6 +961,9 @@ function onPointerMove(e) {
 
   } else if (drawState === GROUP_DRAG) {
     handleGroupDrag(e);
+
+  } else if (solidDrag) {
+    handleSolidDrag(e);
 
   } else if (activeTool === 'select' && drawState === SELECT_HANDLE_DRAGGING) {
     handleSelectDrag(e);
@@ -1174,7 +1185,8 @@ function handleShapeTap(e) {
         })();
     if (!point) return;
 
-    startPoint = point;
+    startPoint      = point;
+    startSnapTarget = snap;
     placeStartMarker(startPoint, plane.color);
     hideSnapIndicator();
     drawState = STATE_AWAITING_SECOND;
@@ -1192,10 +1204,11 @@ function handleShapeTap(e) {
     if (!point) return;
 
     if (activeTool === 'rect') {
-      commitRect(startPoint, point, plane);
+      commitRect(startPoint, point, plane, startSnapTarget, snap);
     } else {
-      commitCircle(startPoint, point, plane);
+      commitCircle(startPoint, point, plane, startSnapTarget, snap);
     }
+    startSnapTarget = null;
     hideSnapIndicator();
     removeLinePreview();
     hideDimensionLabel();
@@ -1203,7 +1216,7 @@ function handleShapeTap(e) {
   }
 }
 
-function commitRect(p1, p2, plane) {
+function commitRect(p1, p2, plane, startSnap, endSnap) {
   // Compute 4 right-angle corners in plane-local space, then convert back to world
   const l1 = worldToPlaneLocal(p1, plane);
   const l2 = worldToPlaneLocal(p2, plane);
@@ -1238,17 +1251,21 @@ function commitRect(p1, p2, plane) {
     handleGroupRef:  handleGroup,
   };
   handleGroup.children.forEach(mesh => { mesh.userData.strokeId = stroke.id; });
+  _applySnapConnections(stroke, startSnap, endSnap);
+
   strokes.push(stroke);
   pushHistory({ action: 'add_stroke', strokeId: stroke.id });
   saveCb?.();
 }
 
-function commitCircle(centerPt, rimPt, plane) {
-  const controlPoints = [
-    { x: centerPt.x, y: centerPt.y, z: centerPt.z },
-    { x: rimPt.x,    y: rimPt.y,    z: rimPt.z    },
-  ];
-  const geomPts     = computeCircleGeometry(centerPt, rimPt, plane);
+function commitCircle(centerPt, rimPt, plane, startSnap, endSnap) {
+  // Like a rect's corners, both points belong on the plane even if a snap target isn't
+  const controlPoints = [centerPt, rimPt].map(pt => {
+    const local = worldToPlaneLocal(pt, plane);
+    const { x, y, z } = planeLocalToWorld(local.x, local.y, plane);
+    return { x, y, z };
+  });
+  const geomPts     = computeCircleGeometry(...controlPoints, plane);
   const lineObj     = buildLineObject(geomPts, plane.color, true);
   const handleGroup = buildHandleGroup(controlPoints, plane.color);
   handleGroup.visible = false;
@@ -1273,6 +1290,8 @@ function commitCircle(centerPt, rimPt, plane) {
     handleGroupRef:  handleGroup,
   };
   handleGroup.children.forEach(mesh => { mesh.userData.strokeId = stroke.id; });
+  _applySnapConnections(stroke, startSnap, endSnap);
+
   strokes.push(stroke);
   pushHistory({ action: 'add_stroke', strokeId: stroke.id });
   saveCb?.();
@@ -1358,7 +1377,8 @@ function deleteStroke(strokeId) {
 function _applySnapConnections(newStroke, startSnap, endSnap) {
   const snaps = [
     { snap: startSnap, myIndex: 0 },
-    { snap: endSnap,   myIndex: newStroke.points.length - 1 },
+    // A rect's second tap sets the corner opposite the first
+    { snap: endSnap,   myIndex: newStroke.type === 'rect' ? 2 : newStroke.points.length - 1 },
   ];
   for (const { snap, myIndex } of snaps) {
     if (!snap) continue;
@@ -1370,8 +1390,11 @@ function _applySnapConnections(newStroke, startSnap, endSnap) {
     if (!target.snapConnections.includes(newStroke.id))
       target.snapConnections.push(newStroke.id);
 
-    // Build typed endpoint link only when snap matched an actual endpoint (not mid-line)
-    if (snap.pointIndex !== undefined) {
+    // Link only when the snap matched an actual endpoint (not mid-line) and the two really
+    // meet: a rect or circle stays on its own plane even if the snap target is on another
+    const mine  = newStroke.points[myIndex];
+    const meets = Math.hypot(mine.x - snap.point.x, mine.y - snap.point.y, mine.z - snap.point.z) < 1e-4;
+    if (snap.pointIndex !== undefined && meets) {
       const theirIndex = snap.pointIndex;
       if (!newStroke.endpointLinks.some(l => l.targetId === snap.strokeId && l.myIndex === myIndex))
         newStroke.endpointLinks.push({ targetId: snap.strokeId, myIndex, theirIndex });
@@ -1391,32 +1414,81 @@ function removeLinksTo(stroke) {
   });
 }
 
-function propagateEndpointLinks(stroke, movedIndex, newPos, visited = new Set()) {
-  if (visited.has(stroke.id)) return;
-  visited.add(stroke.id);
-
-  for (const link of stroke.endpointLinks) {
-    if (link.myIndex !== movedIndex) continue;
-    const target = strokes.find(s => s.id === link.targetId);
-    if (!target) continue;
-
-    target.points[link.theirIndex] = { ...newPos };
-    const hMesh = target.handleGroupRef?.children[link.theirIndex];
-    if (hMesh) hMesh.position.set(newPos.x, newPos.y, newPos.z);
-    regenerateStrokeGeometry(target);
-    propagateEndpointLinks(target, link.theirIndex, newPos, visited);
-  }
+// Put one control point somewhere. Doesn't redraw the stroke or move anything else.
+function setPoint(stroke, index, { x, y, z }) {
+  stroke.points[index] = { x, y, z };
+  stroke.handleGroupRef.children[index]?.position.set(x, y, z);
 }
 
-// After a set of strokes has moved together, pull along any strokes linked from outside it.
-// The rest of the set counts as visited because those strokes are already in place.
+function shiftPoint(stroke, index, shift) {
+  const { x, y, z } = stroke.points[index];
+  setPoint(stroke, index, { x: x + shift.x, y: y + shift.y, z: z + shift.z });
+}
+
+// Move a control point the way dragging its handle does, along with everything linked to it
+function moveHandle(stroke, index, pos) {
+  const moved = [index];
+  if (stroke.type === 'circle' && index === 0) { // the center carries the whole circle
+    shiftPoint(stroke, 1, new THREE.Vector3().subVectors(pos, stroke.points[0]));
+    moved.push(1);
+  }
+  setPoint(stroke, index, pos);
+  regenerateStrokeGeometry(stroke);
+  followLinks(moved.map(i => ({ stroke, index: i })));
+}
+
+// Bring along everything linked to points that have just moved.
+// moved: [{ stroke, index }], already in their new places
+//
+// A line or freehand stroke stretches: only its linked end moves. A rect or circle is carried
+// as a whole, so it keeps its shape, and whatever is linked to the rest of it comes along too.
+function followLinks(moved) {
+  const key     = (stroke, index) => `${stroke.id}:${index}`;
+  const settled = new Set(moved.map(m => key(m.stroke, m.index)));
+  const sources = new Set(moved.map(m => m.stroke)); // already as the user wants them
+  const changed = new Set();
+  const queue   = [...moved];
+  const pulled  = new Map(); // rect or circle → how far each of its linked points was pulled
+
+  while (queue.length || pulled.size) {
+    if (queue.length) {
+      const { stroke, index } = queue.shift();
+      for (const link of stroke.endpointLinks) {
+        if (link.myIndex !== index) continue;
+        const target = strokes.find(s => s.id === link.targetId);
+        if (!target || settled.has(key(target, link.theirIndex))) continue;
+
+        const pull = new THREE.Vector3().subVectors(stroke.points[index], target.points[link.theirIndex]);
+        setPoint(target, link.theirIndex, stroke.points[index]);
+        settled.add(key(target, link.theirIndex));
+        changed.add(target);
+        queue.push({ stroke: target, index: link.theirIndex });
+        if ((target.type === 'rect' || target.type === 'circle') && !sources.has(target)) {
+          pulled.set(target, [...(pulled.get(target) ?? []), pull]);
+        }
+      }
+    } else {
+      // Every direct link is in place, so carry the rest of one pulled shape. If its points
+      // were pulled different ways, the rest goes by the average.
+      const [shape, pulls] = pulled.entries().next().value;
+      pulled.delete(shape);
+      const shift = pulls.reduce((sum, p) => sum.add(p), new THREE.Vector3()).divideScalar(pulls.length);
+      shape.points.forEach((_, index) => {
+        if (settled.has(key(shape, index))) return;
+        shiftPoint(shape, index, shift);
+        settled.add(key(shape, index));
+        queue.push({ stroke: shape, index });
+      });
+    }
+  }
+  changed.forEach(regenerateStrokeGeometry);
+}
+
+// After whole strokes have moved or been reshaped, bring along everything linked to them
 function pullLinkedStrokes(movedIds) {
-  movedIds.forEach(id => {
-    const stroke = strokes.find(s => s.id === id);
-    if (!stroke) return;
-    const alreadyMoved = movedIds.filter(other => other !== id);
-    stroke.points.forEach((pt, i) => propagateEndpointLinks(stroke, i, pt, new Set(alreadyMoved)));
-  });
+  followLinks(strokes
+    .filter(s => movedIds.includes(s.id))
+    .flatMap(stroke => stroke.points.map((_, index) => ({ stroke, index }))));
 }
 
 // ─── Snap indicator ───────────────────────────────────────────────────────────
@@ -1523,17 +1595,8 @@ function handleSelectPointerDown(e) {
       dragState = {
         stroke,
         pointIndex,
-        handleMesh: hitMesh,
         oldPoint: { ...stroke.points[pointIndex] },
       };
-      // For circle center drag, pre-compute vector from center to rim so it moves rigidly
-      if (stroke.type === 'circle' && pointIndex === 0) {
-        dragState.rimOffset = {
-          x: stroke.points[1].x - stroke.points[0].x,
-          y: stroke.points[1].y - stroke.points[0].y,
-          z: stroke.points[1].z - stroke.points[0].z,
-        };
-      }
       drawState = SELECT_HANDLE_DRAGGING;
       renderer.domElement.setPointerCapture(e.pointerId);
       return;
@@ -1542,12 +1605,12 @@ function handleSelectPointerDown(e) {
 
   // 2. Try solid meshes before strokes — solid sits on top of its source stroke,
   //    so checking solids first prevents the buried Line2 from stealing the click.
-  if (solids.length > 0) {
-    const solidHits = raycaster.intersectObjects(solids.map(s => s.meshRef), false);
-    if (solidHits.length > 0) {
-      const solid = solids.find(s => s.meshRef === solidHits[0].object);
-      if (solid) { selectSolid(solid); return; }
-    }
+  const solidHit = intersectSolids()[0];
+  if (solidHit) {
+    const solid = solids.find(s => s.meshRef === solidHit.object);
+    if (selectedSolidId !== solid.id) selectSolid(solid);
+    startSolidDrag(e, solid, solidHit.point);
+    return;
   }
 
   // 3. Try line geometries (Line2 uses pixel-space threshold based on linewidth)
@@ -1582,23 +1645,15 @@ function handleSelectDrag(e) {
   const pt = getPlaneIntersection(e, plane.meshRef);
   if (!pt) return;
 
-  const { stroke, pointIndex, handleMesh } = dragState;
-
-  // Circle center drag: move rim by same rigid offset so the circle translates without resizing
-  if (stroke.type === 'circle' && pointIndex === 0 && dragState.rimOffset) {
-    const ro = dragState.rimOffset;
-    stroke.points[1] = { x: pt.x + ro.x, y: pt.y + ro.y, z: pt.z + ro.z };
-    stroke.handleGroupRef.children[1]?.position.set(stroke.points[1].x, stroke.points[1].y, stroke.points[1].z);
-    propagateEndpointLinks(stroke, 1, stroke.points[1]);
-  }
-
-  stroke.points[pointIndex] = { x: pt.x, y: pt.y, z: pt.z };
-  handleMesh.position.set(pt.x, pt.y, pt.z);
-  regenerateStrokeGeometry(stroke);
-  propagateEndpointLinks(stroke, pointIndex, stroke.points[pointIndex]);
+  moveHandle(dragState.stroke, dragState.pointIndex, pt);
 }
 
 function handleSelectPointerUp(e) {
+  if (solidDrag) {
+    if (e.pointerId === solidDrag.pointerId) endSolidDrag();
+    return;
+  }
+
   if (drawState === PLANE_DRAG) {
     drawState      = SELECT_IDLE;
     planeDragState = null;
@@ -1698,6 +1753,8 @@ function addToSelection(stroke) {
 
 function deselectAll() {
   commitSelectEdit();
+  endSolidDrag();
+  commitSolidEdit();
   selectedStrokeIds.forEach(id => {
     const s = strokes.find(st => st.id === id);
     if (s) {
@@ -1728,7 +1785,6 @@ function buildLineObject(controlPoints, color, noSmooth = false) {
   const mat = new LineMaterial({
     color:      new THREE.Color(color),
     linewidth:  lineWidth,
-    linecap:    'butt',  // ends flush at control points — prevents cap overshoot past snap targets
     resolution: new THREE.Vector2(renderer.domElement.clientWidth, renderer.domElement.clientHeight),
   });
   return new Line2(geo, mat);
@@ -1747,59 +1803,96 @@ function isExtrudableStroke(stroke) {
   return false;
 }
 
-function buildShapeFromStroke(stroke, plane) {
+// A closed stroke's outline in plane-local 2D: what a solid stores and is built from
+function getOutline(stroke, plane) {
   if (stroke.type === 'circle') {
-    const c2d    = worldToPlaneLocal(stroke.points[0], plane);
-    const r2d    = worldToPlaneLocal(stroke.points[1], plane);
-    const radius = Math.hypot(r2d.x - c2d.x, r2d.y - c2d.y);
-    const shape  = new THREE.Shape();
-    shape.absarc(c2d.x, c2d.y, radius, 0, Math.PI * 2, false);
-    return { shape, shapePoints: null, arcData: { cx: c2d.x, cy: c2d.y, r: radius } };
+    const c = worldToPlaneLocal(stroke.points[0], plane);
+    const r = worldToPlaneLocal(stroke.points[1], plane);
+    return { shapePoints: null, arcData: { cx: c.x, cy: c.y, r: Math.hypot(r.x - c.x, r.y - c.y) } };
   }
-  let pts2d;
-  if (stroke.type === 'rect') {
-    pts2d = stroke.points.map(p => worldToPlaneLocal(p, plane));
-  } else {
-    pts2d = catmullRomCurve(stroke.points, 24).map(p => worldToPlaneLocal(p, plane));
-  }
+  const pts = stroke.type === 'rect' ? stroke.points : catmullRomCurve(stroke.points, 24);
+  return { shapePoints: pts.map(p => worldToPlaneLocal(p, plane)), arcData: null };
+}
+
+function sameOutline(a, b) {
+  const near = (p, q) => Math.abs(p - q) < 1e-4;
+  if (a.arcData && b.arcData) return Object.keys(a.arcData).every(k => near(a.arcData[k], b.arcData[k]));
+  return a.shapePoints?.length === b.shapePoints?.length
+      && !!a.shapePoints?.every((p, i) => near(p.x, b.shapePoints[i].x) && near(p.y, b.shapePoints[i].y));
+}
+
+function moveOutline({ shapePoints, arcData }, dx, dy) {
+  return {
+    shapePoints: shapePoints?.map(p => ({ x: p.x + dx, y: p.y + dy })) ?? null,
+    arcData:     arcData && { ...arcData, cx: arcData.cx + dx, cy: arcData.cy + dy },
+  };
+}
+
+function buildSolidGeometry({ shapePoints, arcData, depth, bevelEnabled, bevelSize, bevelSegments }) {
   const shape = new THREE.Shape();
-  shape.moveTo(pts2d[0].x, pts2d[0].y);
-  for (let i = 1; i < pts2d.length; i++) shape.lineTo(pts2d[i].x, pts2d[i].y);
-  shape.closePath();
-  return { shape, shapePoints: pts2d.map(p => ({ x: p.x, y: p.y })), arcData: null };
-}
-
-function buildShapeFromData(shapePoints, arcData) {
   if (arcData) {
-    const s = new THREE.Shape();
-    s.absarc(arcData.cx, arcData.cy, arcData.r, 0, Math.PI * 2, false);
-    return s;
+    shape.absarc(arcData.cx, arcData.cy, arcData.r, 0, Math.PI * 2, false);
+  } else {
+    shape.setFromPoints(shapePoints.map(p => new THREE.Vector2(p.x, p.y)));
+    shape.closePath();
   }
-  const s = new THREE.Shape();
-  s.moveTo(shapePoints[0].x, shapePoints[0].y);
-  for (let i = 1; i < shapePoints.length; i++) s.lineTo(shapePoints[i].x, shapePoints[i].y);
-  s.closePath();
-  return s;
+  const bevelled = bevelEnabled && bevelSize > 0;
+  return new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled:   bevelled,
+    bevelSegments:  bevelled ? bevelSegments : 0,
+    bevelSize:      bevelled ? bevelSize     : 0,
+    bevelThickness: bevelled ? bevelSize     : 0,
+  });
 }
 
-function makeSolidMesh(shape, depth, bevelEnabled, bevelSize, bevelSegments, color, plane) {
-  const bevelThickness = bevelSize;
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth,
-    bevelEnabled,
-    bevelSegments: bevelEnabled ? bevelSegments : 0,
-    bevelSize:     bevelEnabled ? bevelSize     : 0,
-    bevelThickness: bevelEnabled ? bevelThickness : 0,
-  });
-  const mat = new THREE.MeshStandardMaterial({
-    color:     new THREE.Color(color),
+// Build a solid's mesh and add it to the sketch. data: every saved field of a solid.
+function addSolid(data, plane) {
+  const material = new THREE.MeshStandardMaterial({
+    color:     new THREE.Color(data.color),
     roughness: 0.65,
     metalness: 0.05,
     side:      THREE.DoubleSide,
   });
-  const mesh = new THREE.Mesh(geo, mat);
-  alignSolidToPlane(mesh, plane);
-  return mesh;
+  const solid = { ...data, meshRef: new THREE.Mesh(buildSolidGeometry(data), material) };
+  solid.meshRef.visible = plane.linesVisible !== false;
+  alignSolidToPlane(solid.meshRef, plane);
+  scene.add(solid.meshRef);
+  solids.push(solid);
+  return solid;
+}
+
+// Change a solid's outline, depth, or bevel, and rebuild its mesh to match
+function updateSolid(solid, changes) {
+  Object.assign(solid, changes);
+  solid.meshRef.geometry.dispose();
+  solid.meshRef.geometry = buildSolidGeometry(solid);
+}
+
+// Give a solid a new outline. Rebuilding a detailed solid takes long enough to make dragging
+// stutter, so if the outline has only moved, slide the mesh it already has.
+function setSolidOutline(solid, outline) {
+  const anchor = o => o.arcData ? { x: o.arcData.cx, y: o.arcData.cy } : o.shapePoints[0];
+  const from = anchor(solid), to = anchor(outline);
+  const dx = to.x - from.x, dy = to.y - from.y;
+  if (!sameOutline(moveOutline(solid, dx, dy), outline)) {
+    updateSolid(solid, outline);
+  } else if (Math.hypot(dx, dy) > 1e-6) {
+    solid.meshRef.geometry.translate(dx, dy, 0);
+    Object.assign(solid, outline);
+  }
+}
+
+// Keep solids matched to the sketch they came from. Runs whenever a stroke's shape changes.
+function updateSolidsFrom(stroke) {
+  const linked = solids.filter(s => s.sourceStrokeId === stroke.id);
+  const plane  = linked.length && getPlaneById(stroke.planeId);
+  if (!plane) return;
+  const outline = getOutline(stroke, plane);
+  // A shape squashed flat has no inside to extrude: keep the last good solid
+  const area = outline.arcData ? outline.arcData.r ** 2 : Math.abs(THREE.ShapeUtils.area(outline.shapePoints));
+  if (area < 1e-4) return;
+  linked.forEach(solid => setSolidOutline(solid, outline));
 }
 
 // Solid geometry is plane-local, so matching the plane's transform puts it in place
@@ -1813,6 +1906,8 @@ function selectSolid(solid) {
   selectedSolidId = solid.id;
   solid.meshRef.material.emissive.set(0x4488bb);
   solid.meshRef.material.emissiveIntensity = 0.45;
+  fillExtrudeInputs(solid);
+  openCoordBar(['coord-row-extrude', 'coord-row-extrude-bevel']);
 }
 
 function deselectSolid() {
@@ -1828,40 +1923,148 @@ function showExtrudePanel(stroke) {
   document.getElementById('extrude-depth-input')?.focus();
 }
 
+const EXTRUDE_INPUTS = ['extrude-depth-input', 'extrude-bevel-enabled', 'extrude-bevel-size', 'extrude-bevel-segs'];
+
+// Read the depth and bevel fields. A blank or invalid field keeps its value from `current`.
+function readExtrudeInputs(current) {
+  const [depthEl, enabledEl, sizeEl, segsEl] = EXTRUDE_INPUTS.map(id => document.getElementById(id));
+  const depth = parseFloat(depthEl.value);
+  const size  = parseFloat(sizeEl.value);
+  const segs  = parseInt(segsEl.value, 10);
+  return {
+    depth:         depth > 0 ? Math.max(0.01, depth) : current.depth,
+    bevelEnabled:  enabledEl.checked,
+    bevelSize:     size >= 0 ? size : current.bevelSize,
+    bevelSegments: segs >= 1 ? Math.min(16, segs) : current.bevelSegments,
+  };
+}
+
+function fillExtrudeInputs(solid) {
+  const [depthEl, enabledEl, sizeEl, segsEl] = EXTRUDE_INPUTS.map(id => document.getElementById(id));
+  depthEl.value     = solid.depth;
+  enabledEl.checked = solid.bevelEnabled;
+  sizeEl.value      = solid.bevelSize;
+  segsEl.value      = solid.bevelSegments;
+}
+
 function commitExtrude() {
   const stroke = extrudeSourceStroke;
   if (!stroke) return;
   const plane = getPlaneById(stroke.planeId) || getActivePlaneFn();
   if (!plane) return;
 
-  const depth         = Math.max(0.01, parseFloat(document.getElementById('extrude-depth-input')?.value) || 1);
-  const bevelEnabled  = document.getElementById('extrude-bevel-enabled')?.checked ?? true;
-  const bevelSize     = Math.max(0, parseFloat(document.getElementById('extrude-bevel-size')?.value)  || 0.08);
-  const bevelSegments = Math.max(1, parseInt(document.getElementById('extrude-bevel-segs')?.value, 10) || 8);
-
-  const { shape, shapePoints, arcData } = buildShapeFromStroke(stroke, plane);
-  const color = stroke.strokeColor ?? stroke.color;
-  const mesh  = makeSolidMesh(shape, depth, bevelEnabled, bevelSize, bevelSegments, color, plane);
-  scene.add(mesh);
-
-  const solid = {
+  const solid = addSolid({
     id:             `solid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     sourceStrokeId: stroke.id,
     planeId:        plane.id,
-    depth, bevelEnabled, bevelSegments, bevelSize, color,
-    shapePoints:    shapePoints ?? null,
-    arcData:        arcData ?? null,
-    meshRef:        mesh,
-  };
-  solids.push(solid);
+    color:          stroke.strokeColor ?? stroke.color,
+    ...readExtrudeInputs({ depth: 1, bevelSize: 0.08, bevelSegments: 8 }),
+    ...getOutline(stroke, plane),
+  }, plane);
   pushHistory({ action: 'add_solid', solidId: solid.id });
-  hideCoordBar();
+  saveCb?.();
+
+  document.activeElement?.blur(); // put the phone keyboard away
+  selectSolid(solid);             // ready to drag or adjust
+}
+
+// ── Editing a selected solid ───────────────────────────────────────────────────
+function onSolidEditInput() {
+  const solid = solids.find(s => s.id === selectedSolidId);
+  if (!solid) return; // the fields are setting up a new solid
+  const { depth, bevelEnabled, bevelSize, bevelSegments } = solid;
+  solidEditOld ??= { depth, bevelEnabled, bevelSize, bevelSegments };
+  updateSolid(solid, readExtrudeInputs(solid));
+}
+
+// Make the depth/bevel changes since the last commit one undo step
+function commitSolidEdit() {
+  const solid = solids.find(s => s.id === selectedSolidId);
+  const old   = solidEditOld;
+  solidEditOld = null;
+  if (!solid || !old || Object.keys(old).every(k => old[k] === solid[k])) return;
+  pushHistory({ action: 'edit_solid', solidId: solid.id, old });
+  saveCb?.();
+}
+
+// ── Dragging a solid ───────────────────────────────────────────────────────────
+// A solid slides along its own plane and takes its sketch with it. If the sketch has been
+// erased, the solid moves by itself.
+function startSolidDrag(e, solid, hitPoint) {
+  const plane = getPlaneById(solid.planeId);
+  if (!plane) return;
+  const quat   = plane.threeObject.getWorldQuaternion(new THREE.Quaternion());
+  const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(quat);
+  // Seen nearly edge-on, a tiny finger movement would cover a huge distance along the plane,
+  // so follow the finger on a surface facing the camera instead
+  const edgeOn = Math.abs(raycaster.ray.direction.dot(normal)) < 0.2;
+  const facing = edgeOn ? camera.getWorldDirection(new THREE.Vector3()) : normal;
+  const stroke = strokes.find(s => s.id === solid.sourceStrokeId);
+
+  solidDrag = {
+    solid, stroke, plane,
+    pointerId:  e.pointerId,
+    downPos:    { x: e.clientX, y: e.clientY },
+    startHit:   hitPoint.clone(),
+    surface:    new THREE.Plane().setFromNormalAndCoplanarPoint(facing, hitPoint),
+    xAxis:      new THREE.Vector3(1, 0, 0).applyQuaternion(quat),
+    yAxis:      new THREE.Vector3(0, 1, 0).applyQuaternion(quat),
+    oldPoints:  stroke?.points.map(p => ({ ...p })),
+    oldOutline: moveOutline(solid, 0, 0),
+    moved:      false,
+  };
+  renderer.domElement.setPointerCapture(e.pointerId);
+}
+
+function handleSolidDrag(e) {
+  const { solid, stroke, plane, pointerId, downPos, startHit, surface, xAxis, yAxis, oldPoints, oldOutline } = solidDrag;
+  if (e.pointerId !== pointerId) return;
+  if (!solidDrag.moved && Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) < TAP_MOVE_THRESHOLD) return;
+
+  setNDC(e);
+  const hit = raycaster.ray.intersectPlane(surface, new THREE.Vector3());
+  if (!hit || hit.distanceTo(camera.position) > 60) return; // at the horizon: too far to be meant
+
+  const delta = hit.sub(startHit);
+  let dx = delta.dot(xAxis), dy = delta.dot(yAxis);
+  if (snapEnabled && plane.gridSnap !== false) {
+    // Move in grid steps, so a shape drawn on the grid stays on it
+    const step = (plane.gridResolution ?? 0.5) / 2;
+    dx = Math.round(dx / step) * step;
+    dy = Math.round(dy / step) * step;
+  }
+  solidDrag.moved = true;
+
+  if (!stroke) {
+    setSolidOutline(solid, moveOutline(oldOutline, dx, dy));
+    return;
+  }
+  const shift = xAxis.clone().multiplyScalar(dx).addScaledVector(yAxis, dy);
+  oldPoints.forEach((p, i) => {
+    stroke.points[i] = { x: p.x + shift.x, y: p.y + shift.y, z: p.z + shift.z };
+    stroke.handleGroupRef.children[i]?.position.copy(stroke.points[i]);
+  });
+  regenerateStrokeGeometry(stroke); // moves the solid too
+  pullLinkedStrokes([stroke.id]);
+}
+
+function endSolidDrag() {
+  if (!solidDrag) return;
+  const { solid, stroke, oldPoints, oldOutline } = solidDrag;
+  solidDrag = null;
+  if (sameOutline(solid, oldOutline)) return;
+  if (stroke) {
+    const newPoints = stroke.points.map(p => ({ ...p }));
+    pushHistory({ action: 'move_group', entries: [{ strokeId: stroke.id, oldPoints, newPoints }] });
+  } else {
+    pushHistory({ action: 'edit_solid', solidId: solid.id, old: oldOutline });
+  }
   saveCb?.();
 }
 
 // Remove a solid from the scene, the list, and the undo stack. Does not save.
 function removeSolid(solid) {
-  if (selectedSolidId === solid.id) selectedSolidId = null;
+  if (selectedSolidId === solid.id) deselectAll();
   scene.remove(solid.meshRef);
   solid.meshRef.geometry.dispose();
   solid.meshRef.material.dispose();
@@ -1930,6 +2133,7 @@ function regenerateStrokeGeometry(stroke) {
   const positions = pts.flatMap(p => [p.x, p.y, p.z]);
   stroke.lineRef.geometry.setPositions(positions);
   stroke.lineRef.computeLineDistances();
+  updateSolidsFrom(stroke);
 }
 
 function createPreviewLine(points, color) {
@@ -2009,11 +2213,16 @@ function intersectStrokes(event) {
   return hits;
 }
 
+// Visible solids under the pointer, nearest first (call setNDC first)
+function intersectSolids() {
+  return raycaster.intersectObjects(solids.map(s => s.meshRef).filter(m => m.visible), false);
+}
+
 // The stroke or solid nearest the camera under the pointer (call setNDC first).
 // Erase can't be undone, so it must never delete something hidden behind another object.
 function pickFrontmost(event) {
   const strokeHit = intersectStrokes(event)[0];
-  const solidHit  = raycaster.intersectObjects(solids.map(s => s.meshRef), false)[0];
+  const solidHit  = intersectSolids()[0];
   const stroke    = strokeHit && strokes.find(s => s.lineRef === strokeHit.object);
   const solid     = solidHit  && solids.find(s => s.meshRef === solidHit.object);
   if (!stroke || !solid) return { stroke, solid };
@@ -2049,6 +2258,11 @@ export function movePlaneContents(planeId, dx, dy, dz) {
 export function undoLast() {
   cancelCurrentStroke();
   if (drawState === STATE_FREEHAND_DRAWING) cancelFreehand();
+  // A typed change that isn't committed yet is the latest step, so it's what Undo should undo
+  commitSelectEdit();
+  commitDimEdit();
+  endSolidDrag();
+  commitSolidEdit();
 
   if (history.length === 0) return;
   const entry = history.pop();
@@ -2077,15 +2291,7 @@ export function undoLast() {
     const stroke = strokes.find(s => s.id === entry.strokeId);
     if (!stroke) return;
 
-    stroke.points[entry.pointIndex] = { ...entry.oldPoint };
-
-    const handleMesh = stroke.handleGroupRef.children[entry.pointIndex];
-    if (handleMesh) {
-      handleMesh.position.set(entry.oldPoint.x, entry.oldPoint.y, entry.oldPoint.z);
-    }
-
-    regenerateStrokeGeometry(stroke);
-    propagateEndpointLinks(stroke, entry.pointIndex, entry.oldPoint);
+    moveHandle(stroke, entry.pointIndex, entry.oldPoint);
     saveCb?.();
 
   } else if (entry.action === 'edit_line_endpoints') {
@@ -2114,6 +2320,13 @@ export function undoLast() {
 
   } else if (entry.action === 'add_solid') {
     deleteSolid(entry.solidId);
+
+  } else if (entry.action === 'edit_solid') {
+    const solid = solids.find(s => s.id === entry.solidId);
+    if (!solid) return;
+    updateSolid(solid, entry.old);
+    if (selectedSolidId === solid.id) fillExtrudeInputs(solid);
+    saveCb?.();
 
   } else if (entry.action === 'move_group') {
     entry.entries.forEach(({ strokeId, oldPoints }) => {
@@ -2207,10 +2420,11 @@ export function setActiveTool(toolName) {
   }
 }
 
-export function setPlaneStrokesVisible(planeId, visible) {
-  strokes
-    .filter(s => s.planeId === planeId)
-    .forEach(s => { if (s.threeObject) s.threeObject.visible = visible; });
+// Show or hide everything drawn on a plane: strokes and solids
+export function setPlaneContentsVisible(planeId, visible) {
+  if (!visible) deselectAll(); // don't leave something hidden selected
+  strokes.filter(s => s.planeId === planeId).forEach(s => { s.threeObject.visible = visible; });
+  solids.filter(s => s.planeId === planeId).forEach(s => { s.meshRef.visible = visible; });
 }
 
 export function getStrokes() {
@@ -2266,25 +2480,16 @@ export function clearAllSolids() {
   selectedSolidId = null;
 }
 
+// Call after the strokes are restored
 export function restoreSolid(solidData) {
   const plane = getPlaneById(solidData.planeId);
   if (!plane) return;
-  const shape = buildShapeFromData(solidData.shapePoints, solidData.arcData);
-  const mesh  = makeSolidMesh(shape, solidData.depth, solidData.bevelEnabled, solidData.bevelSize, solidData.bevelSegments, solidData.color, plane);
-  scene.add(mesh);
-  solids.push({
-    id:             solidData.id,
-    sourceStrokeId: solidData.sourceStrokeId,
-    planeId:        solidData.planeId,
-    depth:          solidData.depth,
-    bevelEnabled:   solidData.bevelEnabled,
-    bevelSize:      solidData.bevelSize,
-    bevelSegments:  solidData.bevelSegments,
-    color:          solidData.color,
-    shapePoints:    solidData.shapePoints ?? null,
-    arcData:        solidData.arcData ?? null,
-    meshRef:        mesh,
-  });
+  const solid = addSolid(solidData, plane);
+
+  // Solids didn't always follow their sketch. If an older sketch has the two apart, leave them
+  // where they are and unlink them, or the solid would jump the next time the sketch changed.
+  const source = strokes.find(s => s.id === solid.sourceStrokeId);
+  if (source && !sameOutline(solid, getOutline(source, plane))) solid.sourceStrokeId = null;
 }
 
 export function copySelectedStroke() {

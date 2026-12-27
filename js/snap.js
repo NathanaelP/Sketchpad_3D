@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { catmullRomCurve } from './curves.js';
+import { catmullRomCurve, getDrawnPoints } from './curves.js';
 
 // Project a 3D point to screen pixel coordinates.
 // Returns { px, py } or null if the point is behind the camera.
@@ -12,7 +12,25 @@ function _toScreen(pt, camera, rect, cw, ch) {
   };
 }
 
-// Check only stroke endpoints (first and last control point).
+// Indices of the points on a stroke that others can link to: every corner of a rect, the
+// center and rim of a circle, and both ends of anything else
+function _endpointIndices({ type, points }) {
+  if (type === 'rect') return points.map((_, i) => i);
+  return [0, points.length - 1];
+}
+
+// Points along a stroke's visible outline, close enough together to snap to.
+// Straight stretches include their middle. About 5 per span, to keep this cheap.
+function _outlineSamples(stroke) {
+  const { type, points } = stroke;
+  if (type === 'circle') return getDrawnPoints(stroke);
+  if (type === 'rect') {
+    return points.flatMap((corner, i) => catmullRomCurve([corner, points[(i + 1) % points.length]], 5));
+  }
+  return catmullRomCurve(points, 5);
+}
+
+// Check only the points of each stroke that can be linked to.
 // Used for snap-on-start and live preview ring while drawing.
 // Returns { point: {x,y,z}, strokeId } or null.
 export function findEndpointSnap(sx, sy, strokes, radiusPx, camera, renderer) {
@@ -26,8 +44,9 @@ export function findEndpointSnap(sx, sy, strokes, radiusPx, camera, renderer) {
     const pts = stroke.points;
     if (!pts.length) continue;
 
-    for (const [idx, pt] of [[0, pts[0]], [pts.length - 1, pts[pts.length - 1]]]) {
-      const s = _toScreen(pt, camera, rect, cw, ch);
+    for (const idx of _endpointIndices(stroke)) {
+      const pt = pts[idx];
+      const s  = _toScreen(pt, camera, rect, cw, ch);
       if (!s) continue;
       const d = Math.hypot(sx - s.px, sy - s.py);
       if (d < closestDist) {
@@ -40,7 +59,7 @@ export function findEndpointSnap(sx, sy, strokes, radiusPx, camera, renderer) {
   return closest;
 }
 
-// Check all points along each stroke's spline (coarse sampling).
+// Check points all along each stroke's outline (coarse sampling).
 // Used for snap-on-end so strokes can terminate anywhere along an existing line.
 // Returns { point: {x,y,z}, strokeId } or null.
 export function findLineSnap(sx, sy, strokes, radiusPx, camera, renderer) {
@@ -52,10 +71,7 @@ export function findLineSnap(sx, sy, strokes, radiusPx, camera, renderer) {
 
   for (const stroke of strokes) {
     if (!stroke.points.length) continue;
-    // 5 segments per span — enough precision for snap without per-frame overwork
-    const splinePts = catmullRomCurve(stroke.points, 5);
-
-    for (const pt of splinePts) {
+    for (const pt of _outlineSamples(stroke)) {
       const s = _toScreen(pt, camera, rect, cw, ch);
       if (!s) continue;
       const d = Math.hypot(sx - s.px, sy - s.py);

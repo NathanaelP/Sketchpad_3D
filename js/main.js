@@ -9,7 +9,7 @@ import {
 } from './planes.js';
 import {
   initDrawing, setActiveTool, undoLast,
-  setPlaneStrokesVisible, getStrokes, restoreStroke,
+  setPlaneContentsVisible, getStrokes, restoreStroke,
   getSolids, restoreSolid, clearAllSolids,
   setSnapEnabled, isSnapEnabled,
   setLineWidth, getLineWidth,
@@ -55,21 +55,15 @@ window.addEventListener('DOMContentLoaded', () => {
   initDrawing(scene, getCamera(), getRenderer(), getActivePlane, saveCb);
   setActiveTool('line');
 
-  // 6. Restore saved strokes (each stroke knows its planeId via strokeData)
-  if (saved?.strokes?.length) {
-    saved.strokes.forEach(strokeData => restoreStroke(strokeData));
-    // Re-apply lines visibility from saved plane state
-    getAllPlanes().forEach(plane => {
-      if (!plane.linesVisible) setPlaneStrokesVisible(plane.id, false);
-    });
-  }
+  // 6. Restore saved strokes (each stroke knows its planeId via strokeData), then the solids
+  //    made from them, then re-hide whatever was hidden
+  saved?.strokes?.forEach(strokeData => restoreStroke(strokeData));
+  saved?.solids?.forEach(solidData => restoreSolid(solidData));
+  getAllPlanes().forEach(plane => {
+    if (!plane.linesVisible) setPlaneContentsVisible(plane.id, false);
+  });
 
-  // 7. Restore saved solids
-  if (saved?.solids?.length) {
-    saved.solids.forEach(solidData => restoreSolid(solidData));
-  }
-
-  // 8. UI: toolbar, panel, plane list
+  // 7. UI: toolbar, panel, plane list
   initUI(
     {
       getAllPlanes,
@@ -111,7 +105,7 @@ window.addEventListener('DOMContentLoaded', () => {
     (tool) => { setActiveTool(tool); setActiveToolUI(tool); },
     () => undoLast(),
     (planeId, visible) => {
-      setPlaneStrokesVisible(planeId, visible);
+      setPlaneContentsVisible(planeId, visible);
       setLinesVisible(planeId, visible);
       saveCb();
     },
@@ -301,7 +295,7 @@ window.addEventListener('DOMContentLoaded', () => {
         else if (getAllPlanes().length) getAllPlanes()[0].active = true;
         // Re-apply lines visibility
         getAllPlanes().forEach(plane => {
-          if (!plane.linesVisible) setPlaneStrokesVisible(plane.id, false);
+          if (!plane.linesVisible) setPlaneContentsVisible(plane.id, false);
         });
         updatePlaneList(getAllPlanes());
         saveCb();

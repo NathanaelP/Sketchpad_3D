@@ -107,7 +107,7 @@ inside it can rise above an overlay that outranks the toolbar.
 - Plane management list below:
   - Color swatch dot
   - Plane name (tap to rename inline)
-  - Lines visibility toggle (✎ pencil icon)
+  - Lines and solids visibility toggle (✎ pencil icon)
   - Grid visibility toggle (👁 eye icon)
   - Delete button (🗑 trash icon) — shown only when >1 plane exists
   - Active plane highlighted
@@ -151,7 +151,7 @@ Planes are stored as objects:
   name: "Front",
   color: "#4FC3F7",
   visible: true,       // grid + mesh visibility
-  linesVisible: true,  // strokes on this plane visibility
+  linesVisible: true,  // visibility of the strokes and solids on this plane
   active: false,
   orientation: "front",             // "front" | "top" | "right"
   normal: { x: 0, y: 0, z: 1 },    // derived from orientation preset
@@ -223,7 +223,11 @@ directly through each control point, which feels natural and intuitive.
 
 **Geometry notes:**
 - `line` / `freehand`: `buildLineObject` applies Catmull-Rom smoothing
+- Always smooth through `catmullRomCurve()`, never `CatmullRomCurve3` directly: with exactly two
+  points, Three.js overshoots the start by about 2% of the line's length
 - `rect`: geometry = `[...points, points[0]]` passed directly (no smoothing)
+- `getDrawnPoints(stroke)` in curves.js returns the points a stroke is really drawn through. Use it
+  when the visible shape matters (SVG export, snapping): `points` holds only a circle's center and rim
 - `circle`: geometry = 65 world-space points computed via `computeCircleGeometry(center, rim, plane)` — stored as 2 semantic points only; recomputed on every `regenerateStrokeGeometry` call
 
 ---
@@ -258,11 +262,18 @@ visually (blue glow = on, dimmed = off). Default: on.
   directions via `endpointLinks`; moving either one moves the other
 - This holds however the stroke moves: handle drag, group drag, typed coordinates, Dim
   resize, plane move, and undo of any of these
-- `propagateEndpointLinks()` carries one moved point through chains (A→B→C); a visited set
-  stops loops. `pullLinkedStrokes(ids)` does it for whole strokes — call it after any new
-  code that moves strokes
-- Links may cross planes
-- Snapping to the *middle* of a line does not create a link
+- What can be linked: both ends of a line or freehand stroke, all four corners of a rect, and the
+  center and rim point of a circle. Drawing any shape onto one of these links it
+- A linked line stretches: only the linked end moves. A linked **rect or circle is carried as a
+  whole**, so it keeps its shape, and anything attached to it comes along. Dragging a shape's own
+  handle still reshapes it
+- `followLinks([{ stroke, index }])` does all of this for points that have just moved, through
+  chains and loops. `pullLinkedStrokes(ids)` calls it for whole strokes — call it after any new
+  code that moves strokes. `moveHandle()` moves one control point and its links
+- Links may cross planes, but only where the points really meet. A rect or circle always stays on
+  its own plane, so snapping one to a point off that plane lines it up without linking
+- Snapping to the *middle* of a line, or to the edge of a rect or circle, does not create a link
+- There is no way to unlink yet, except to erase. Drawing with 🧲 off avoids linking
 - Links are saved in autosave and JSON export. Every stroke must have an `endpointLinks`
   array, even an empty one, including copies
 - Call `removeLinksTo(stroke)` whenever a stroke is deleted
@@ -285,7 +296,9 @@ After any stroke is drawn, it has editable control points.
 In Select mode:
 - Tap a stroke to select it — control point handles appear
 - Drag a handle to reshape the curve
-- Drag a non-handle part of the stroke to move the whole stroke
+- Drag a non-handle part of the stroke to move the whole stroke — **not built yet** for a single
+  stroke; it only works on a multi-selection
+- Drag a solid to move it and its sketch (see Solids)
 - Selected stroke highlights in white or bright yellow
 - Press Delete or Backspace to delete the selected stroke
 
@@ -311,14 +324,27 @@ Select a closed shape → tap **Extrude** → set depth and bevel → tap **⬆ 
   front and back rims. Three.js has no true fillet (picking individual edges to round)
 - Solids are hit-tested *before* strokes in Select mode, because the source stroke sits
   underneath and would otherwise steal the tap
-- A selected solid glows blue
+- A selected solid glows blue, and its depth and bevel show in the coordinate bar. They update
+  live as you type; `commitSolidEdit()` makes each edit one undo step. A new solid starts selected
+- Extrude on a shape that already has a solid selects that solid instead of stacking another
 - Geometry is plane-local, so `alignSolidToPlane()` is all it takes to follow a plane.
-  `movePlaneContents()` moves a plane's strokes and solids; `deletePlaneContents()` removes them
+  `movePlaneContents()`, `deletePlaneContents()`, and `setPlaneContentsVisible()` handle a
+  plane's strokes and solids together
+
+**Solid and sketch stay matched.** `regenerateStrokeGeometry()` calls `updateSolidsFrom()`, so
+any change to a stroke (drag, Dim, typed values, links, undo) updates its solid. Nothing else
+needs to do it.
+- Dragging a solid really moves its sketch, along the plane only, and the solid follows. It
+  moves in grid steps when snapping is on
+- `setSolidOutline()` slides the mesh when the outline only moved. Rebuilding is about 6× slower
+- If the sketch was erased, the solid moves by itself
+- `restoreSolid()` unlinks a solid whose saved outline doesn't match its sketch. That only
+  happens in sketches saved before solids followed, where the user may have moved them apart
 
 ```javascript
 {
   id: "solid_…",
-  sourceStrokeId: "stroke_001",  // recorded, but not live-linked yet
+  sourceStrokeId: "stroke_001",  // the sketch it follows; may be null or erased
   planeId: "plane_001",
   depth: 1, bevelEnabled: true, bevelSize: 0.08, bevelSegments: 8,
   color: "#4FC3F7",
@@ -333,7 +359,9 @@ Select a closed shape → tap **Extrude** → set depth and bevel → tap **⬆ 
 ## Undo System
 
 Maintain an action history stack (max 50 actions).
-Actions: add stroke, move control point, edit line/dimension, move group, add solid.
+Actions: add stroke, move control point, edit line/dimension, move group (also used when a
+solid is dragged with its sketch), add solid, edit solid.
+Undo first commits any typed change that is still open, so that change is what it undoes.
 Undo button in toolbar steps back one action at a time.
 Keyboard shortcut: Ctrl+Z on desktop.
 
@@ -489,7 +517,7 @@ Each phase should result in something testable on a real device before moving on
 
 ---
 
-### Phase 9 — Solids 🚧 IN PROGRESS
+### Phase 9 — Solids ✅ COMPLETE
 **Goal:** Turn closed sketches into 3D forms that behave like every other object in the app,
 fully usable on a phone.
 
@@ -500,10 +528,10 @@ fully usable on a phone.
 - [x] Solid follows its plane when the plane moves; deleting the plane deletes its solids
 - [x] Extrude is a floating button, so Undo and Menu stay on-screen; its panel shows only Depth and Bevel
 - [x] Linked lines survive a reload, and follow group drags, plane moves, and typed or Dim edits
-- [ ] Move a solid by dragging it (undoable)
-- [ ] Edit depth and bevel after creation
-- [ ] Solid updates when its source shape is reshaped or moved
-- [ ] Hide/show solids along with their plane
+- [x] Move a solid by dragging it (undoable); its sketch and linked lines move with it
+- [x] Edit depth and bevel after creation, live
+- [x] Solid updates when its source shape is reshaped or moved
+- [x] Hide/show solids with the plane's ✎ toggle
 
 ---
 
@@ -555,7 +583,7 @@ fully usable on a phone.
 
 ## Out of Scope
 
-Phases 9–12 round out the app. Test any new idea against the purpose at the top: does it
+Phases 10–12 round out the app. Test any new idea against the purpose at the top: does it
 help someone see, change, or share an idea faster on a phone? These belong to CAD:
 
 - True fillets on chosen edges — they need a CAD kernel; the rounded bevel is the stand-in
@@ -573,7 +601,7 @@ The app itself still needs no npm; only the tests do.
 cd tests
 npm install
 npx playwright install chromium   # first time only
-npm test                          # about 30 seconds
+npm test                          # under a minute
 npm test -- links                 # just one file
 ```
 
@@ -611,7 +639,7 @@ npm test -- links                 # just one file
 
 ## Current Status
 
-**As of 2026-12-24: Phases 1–8 complete. Phase 9 (Solids) in progress.**
+**As of 2026-12-27: Phases 1–9 complete. Phase 10 (Build on Solids) is next.**
 
 The app is fully functional for multi-plane 3D sketching on mobile and desktop:
 - Draw straight lines, freehand curves, rectangles, and circles on Front, Top, or Right planes
@@ -627,8 +655,9 @@ The app is fully functional for multi-plane 3D sketching on mobile and desktop:
 - Set exact plane position via X/Y/Z fields in side panel; position updates live during gizmo drag
 - Snap the camera to standard views with the axis gizmo; save and restore named views
 - Copy, mirror, recolor, multi-select, and group-move strokes
-- Link line endpoints so connected lines move together
-- Extrude closed shapes into beveled solids that move and delete with their plane
+- Link lines and shapes at their endpoints and corners so they move together
+- Extrude closed shapes into beveled solids; drag them, change their depth and bevel, and they
+  follow their sketch and plane
 - Planes, strokes, solids, and views auto-saved to localStorage; survives page reload
 - PWA manifest and service worker in place, but offline use and updates need work (see Development Notes)
 - Export sketch as JSON; import from JSON file; export visible strokes as SVG
